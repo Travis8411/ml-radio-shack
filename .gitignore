@@ -34,3 +34,8 @@ exports/custom/*.onnx.data
 *.swo
 core
 core.*
+
+# Pipeline state, backups & logs
+training_state.json
+.train_backups/
+logs/
