@@ -1,5 +1,6 @@
 import glob
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -65,6 +66,7 @@ class MLStudioWindow:
         ttk.Button(top, text="Refresh", command=self._refresh_models).pack(side="left", padx=2)
         ttk.Button(top, text="Verify All ONNX", style="Sage.TButton", command=self._verify_all).pack(side="left", padx=2)
         ttk.Button(top, text="Quantize Selected -> INT8", style="Accent.TButton", command=self._quantize_selected).pack(side="left", padx=4)
+        ttk.Button(top, text="Import .onnx...", style="Accent.TButton", command=self._import_onnx_model).pack(side="left", padx=3)
         ttk.Button(top, text="Reload Live Sessions", command=self._reload_sessions).pack(side="left", padx=2)
         ttk.Button(top, text="Delete Selected", style="Danger.TButton", command=self._delete_selected).pack(side="right", padx=2)
 
@@ -143,6 +145,70 @@ class MLStudioWindow:
                 self.win.after(0, lambda: messagebox.showerror("Quantization Error", str(exc), parent=self.win))
 
         threading.Thread(target=_work, daemon=True).start()
+
+    def _import_onnx_model(self):
+        paths = filedialog.askopenfilenames(
+            title="Import ONNX Model(s) into Active Tier",
+            filetypes=[("ONNX Models", "*.onnx")],
+            parent=self.win,
+        )
+        if not paths:
+            return
+        tier = self.gui.tier_var.get() if hasattr(self.gui, "tier_var") else "heavy"
+        if tier not in ("light", "heavy", "custom"):
+            tier = "custom"
+        dest_dir = os.path.join("exports", tier)
+        os.makedirs(dest_dir, exist_ok=True)
+        imported = 0
+        for src in paths:
+            try:
+                ort.InferenceSession(src, providers=["CPUExecutionProvider"])
+                dst = os.path.join(dest_dir, os.path.basename(src))
+                shutil.copy2(src, dst)
+                if os.path.exists(src + ".data"):
+                    shutil.copy2(src + ".data", dst + ".data")
+                elif os.path.exists(dst + ".data"):
+                    os.remove(dst + ".data")
+                imported += 1
+            except Exception as e:
+                messagebox.showerror("Invalid ONNX", f"Skipped {os.path.basename(src)}:\n{e}", parent=self.win)
+        if imported:
+            self._reload_sessions()
+            self._refresh_models()
+            messagebox.showinfo("Models Imported", f"Imported {imported} model(s) into {dest_dir}/ and reloaded sessions.", parent=self.win)
+
+    def _resolve_external_trainer(self, script_name: str) -> tuple[str, str, str] | None:
+        """Resolve (python_executable, script_path, repo_dir) cleanly whether unfrozen or PyInstaller-frozen."""
+        if not getattr(sys, "frozen", False):
+            return sys.executable, script_name, os.getcwd()
+
+        # Locate external Python interpreter with PyTorch
+        py_candidates = [
+            os.environ.get("ML_RADIO_PYTHON", ""),
+            os.path.expanduser("~/Projects/ml-sstv/.venv/bin/python3"),
+            os.path.expanduser("~/Projects/ML-radio-prefilter-heavy/.venv/bin/python3"),
+            os.path.abspath(os.path.join(os.getcwd(), "..", ".venv", "bin", "python3")),
+            shutil.which("python3") or "",
+        ]
+        py_exe = next((p for p in py_candidates if p and os.path.isfile(p)), None)
+
+        # Locate repo containing training scripts
+        repo_candidates = [
+            os.environ.get("ML_RADIO_REPO", ""),
+            os.getcwd(),
+            os.path.abspath(os.path.join(os.getcwd(), "..")),
+            os.path.expanduser("~/Projects/ML-radio-prefilter-heavy"),
+        ]
+        repo_dir = next((d for d in repo_candidates if d and os.path.isfile(os.path.join(d, script_name))), None)
+        if not py_exe or not repo_dir:
+            messagebox.showwarning(
+                "External Trainer Needed",
+                f"To run {script_name} from the standalone executable, keep the source repo accessible or launch with --repo-dir <path>.\n"
+                "You can still import, quantize, verify, and hot-swap .onnx models directly without PyTorch!",
+                parent=self.win,
+            )
+            return None
+        return py_exe, os.path.join(repo_dir, script_name), repo_dir
 
     def _reload_sessions(self):
         self.gui.sessions.clear()
@@ -242,7 +308,8 @@ class MLStudioWindow:
             return
         env = os.environ.copy()
         env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
-        env["PYTHONPATH"] = "."
+        extra_pp = os.path.dirname(os.path.abspath(cmd[2])) if len(cmd) >= 3 and os.path.isfile(cmd[2]) else "."
+        env["PYTHONPATH"] = f"{extra_pp}:."
         log_widget.insert(tk.END, f"\n$ {' '.join(cmd)}\n")
         log_widget.see(tk.END)
 
@@ -267,19 +334,29 @@ class MLStudioWindow:
             messagebox.showwarning("No Modes Selected", "Check at least one mode to train.", parent=self.win)
             return
         if self.train_tier_var.get() == "light":
+            resolved = self._resolve_external_trainer("train_light_all.py")
+            if not resolved:
+                return
+            py_exe, script_path, _ = resolved
             light_ok = [m for m in chosen if m not in ("sstv", "wefax")]
             cmd = [
-                sys.executable, "-u", "train_light_all.py",
+                py_exe, "-u", script_path,
                 "--modes", *light_ok,
                 "--steps", self.steps_var.get().strip() or "1500",
                 "--batch-size", self.bs_var.get().strip() or "8",
                 "--lr", self.lr_var.get().strip() or "1e-3",
             ]
+            if self.resume_var.get():
+                cmd.append("--resume")
             if self.quant_var.get():
                 cmd.append("--quantize")
         else:
+            resolved = self._resolve_external_trainer("train_heavy_all.py")
+            if not resolved:
+                return
+            py_exe, script_path, _ = resolved
             cmd = [
-                sys.executable, "-u", "train_heavy_all.py",
+                py_exe, "-u", script_path,
                 "--modes", *chosen,
                 "--steps", self.steps_var.get().strip() or "100",
                 "--batch-size", self.bs_var.get().strip() or "4",
@@ -318,7 +395,11 @@ class MLStudioWindow:
         split.add(lf_b, weight=2)
 
     def _run_bench(self):
-        self._run_subprocess([sys.executable, "-u", "benchmark_heavy.py"], self.bench_log)
+        resolved = self._resolve_external_trainer("benchmark_heavy.py")
+        if not resolved:
+            return
+        py_exe, script_path, _ = resolved
+        self._run_subprocess([py_exe, "-u", script_path], self.bench_log)
 
     def _refresh_dataset(self):
         for i in self.data_tree.get_children():

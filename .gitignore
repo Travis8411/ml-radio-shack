@@ -39,3 +39,8 @@ core.*
 training_state.json
 .train_backups/
 logs/
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec

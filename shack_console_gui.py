@@ -1,6 +1,8 @@
 import datetime
 import math
 import os
+import shutil
+import sys
 import queue
 import threading
 import time
@@ -878,7 +880,8 @@ class ShackConsoleGUI:
             left_col.pack(side="left", fill="y", padx=(0, 8))
             fbar = ttk.Frame(left_col, style="Card.TFrame")
             fbar.pack(fill="x", pady=(0, 4))
-            ttk.Button(fbar, text="Pick Folder...", command=self._pick_sstv_folder).pack(side="left", padx=(0, 4))
+            ttk.Button(fbar, text="Import Image(s)...", style="Accent.TButton", command=self._import_sstv_images).pack(side="left", padx=(0, 3))
+            ttk.Button(fbar, text="Folder...", command=self._pick_sstv_folder).pack(side="left", padx=(0, 3))
             ttk.Button(fbar, text="Refresh", command=self._refresh_sstv_gallery).pack(side="left")
 
             self.sstv_list = tk.Listbox(left_col, width=26, height=12, bg=PALETTE["input"], fg=PALETTE["fg"], selectbackground="#2b6cb0", relief="flat")
@@ -1222,6 +1225,35 @@ class ShackConsoleGUI:
         if d:
             self.sstv_dir_var.set(d)
             self._refresh_sstv_gallery()
+
+    def _import_sstv_images(self):
+        files = filedialog.askopenfilenames(
+            title="Import SSTV Image(s) into Gallery",
+            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.webp")],
+        )
+        if not files:
+            return
+        dst_dir = self.sstv_dir_var.get()
+        os.makedirs(dst_dir, exist_ok=True)
+        copied = 0
+        last_name = None
+        for src in files:
+            try:
+                bn = os.path.basename(src)
+                shutil.copy2(src, os.path.join(dst_dir, bn))
+                copied += 1
+                last_name = bn
+            except Exception:
+                pass
+        self._refresh_sstv_gallery()
+        if last_name and hasattr(self, "sstv_list") and self.sstv_list.winfo_exists():
+            items = list(self.sstv_list.get(0, tk.END))
+            if last_name in items:
+                idx = items.index(last_name)
+                self.sstv_list.selection_clear(0, tk.END)
+                self.sstv_list.selection_set(idx)
+                self._on_sstv_img_select()
+        self.status_var.set(f"Imported {copied} image(s) into {dst_dir}")
 
     def _refresh_sstv_gallery(self):
         if not hasattr(self, "sstv_list") or not self.sstv_list.winfo_exists():
@@ -1769,8 +1801,11 @@ class ShackConsoleGUI:
         win.configure(bg=PALETTE["bg"])
         txt = scrolledtext.ScrolledText(win, bg=PALETTE["input"], fg=PALETTE["fg"], font=("Monospace", 10), wrap="word", padx=12, pady=12, relief="flat")
         txt.pack(fill="both", expand=True)
-        if os.path.exists("USER_MANUAL.md"):
-            with open("USER_MANUAL.md", "r", encoding="utf-8") as f:
+        _man_path = "USER_MANUAL.md"
+        if not os.path.exists(_man_path) and getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            _man_path = os.path.join(sys._MEIPASS, "USER_MANUAL.md")
+        if os.path.exists(_man_path):
+            with open(_man_path, "r", encoding="utf-8") as f:
                 txt.insert("1.0", f.read())
         else:
             txt.insert("1.0", "USER_MANUAL.md not found.")
