@@ -1,0 +1,13 @@
+{
+  "name": "73 / QSL Card",
+  "top_text": "TU <CALL>  \u2014  73 de <MYCALL>",
+  "bottom_text": "<FREQ> MHz  \u2022  <GRID>  \u2022  <UTC>Z",
+  "bar_bg": [
+    28,
+    22,
+    42,
+    185
+  ],
+  "fg": "#90cdf4",
+  "outline": "#000000"
+}

@@ -1,0 +1,13 @@
+{
+  "name": "QSO Reply / RST",
+  "top_text": "<CALL>  de  <MYCALL>",
+  "bottom_text": "UR RSV: <RST>  \u2022  <GRID>  \u2022  <UTC>Z",
+  "bar_bg": [
+    18,
+    36,
+    28,
+    185
+  ],
+  "fg": "#9ae6b4",
+  "outline": "#000000"
+}

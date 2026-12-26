@@ -1,0 +1,7 @@
+numpy>=1.26
+scipy>=1.11
+onnxruntime>=1.18
+sounddevice>=0.4.6
+pillow>=10.0
+# Optional for in-app ML Studio training:
+# torch>=2.2

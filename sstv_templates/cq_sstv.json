@@ -1,0 +1,13 @@
+{
+  "name": "CQ SSTV",
+  "top_text": "CQ SSTV  de  <MYCALL>",
+  "bottom_text": "QTH: <GRID>  \u2022  <MODE>  \u2022  <UTC>Z",
+  "bar_bg": [
+    16,
+    22,
+    32,
+    185
+  ],
+  "fg": "#f6c967",
+  "outline": "#000000"
+}

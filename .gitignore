@@ -1,0 +1,36 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Personal station logs, config & runtime captures
+shack_config.json
+shack_log.adi
+shack_log.csv
+training_captures/
+recordings/
+captures/
+map_cache/
+sstv_templates/custom_*.json
+
+# Training checkpoints, logs & large model weights (publish weights via GitHub Releases / Git LFS)
+checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.log
+exports/light/*.onnx
+exports/light/*.onnx.data
+exports/heavy/*.onnx
+exports/heavy/*.onnx.data
+exports/custom/*.onnx
+exports/custom/*.onnx.data
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.swo
+core
+core.*
