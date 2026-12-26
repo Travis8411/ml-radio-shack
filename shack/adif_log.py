@@ -55,9 +55,11 @@ def map_adif_mode(profile_name: str, variant: str = "") -> tuple[str, str]:
         return "PSK", "PSK125"
     if "bpsk31" in v:
         return "PSK", "PSK31"
-    if "fm " in v or v.startswith("fm"):
+    if "rtty" in p:
+        return "RTTY", ""
+    if re.search(r"\bfm\b", v):
         return "FM", ""
-    if "am " in v or v.startswith("am"):
+    if re.search(r"\bam\b", v):
         return "AM", ""
     if "lsb" in v:
         return "SSB", "LSB"

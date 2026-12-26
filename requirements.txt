@@ -1,7 +1,12 @@
+# Core runtime dependencies
 numpy>=1.26
 scipy>=1.11
 onnxruntime>=1.18
 sounddevice>=0.4.6
 pillow>=10.0
-# Optional for in-app ML Studio training:
+
+# Optional: GPU/CPU model training (./train_all & ML Studio Trainer)
 # torch>=2.2
+
+# Optional: Standalone executable packaging (./build_app.sh)
+# pyinstaller>=6.0

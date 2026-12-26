@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 import tkinter as tk
+from shack import __version__
 
 
 def _bundle_dir() -> str:
@@ -52,6 +53,7 @@ def main():
         description="ML Radio Shack Console — Unified Standalone Executable",
         add_help=True,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     mode_grp = parser.add_mutually_exclusive_group()
     mode_grp.add_argument("--console", action="store_true", help="Launch full Shack Console GUI (default)")
     mode_grp.add_argument("--compact", action="store_true", help="Launch compact PipeWire prefilter GUI")

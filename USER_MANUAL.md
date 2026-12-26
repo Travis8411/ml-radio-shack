@@ -1,76 +1,110 @@
-# ML Radio Shack Console — Operator User Manual
+# ML Radio Shack Console — Operator User Manual (v1.0.0)
 
-## 1. Overview & Tool Suite
-This workspace ships with three interchangeable front-ends sharing the same Light/Heavy ONNX pre-filter engine:
+## 1. Interfaces & Standalone Executable
+All three operating front-ends share the same Light/Heavy ONNX engine and can be launched from source or via the standalone executable built by `./build_app.sh`:
 
-1. **`shack_console_gui.py` (Full Shack Console)** — Direct USB soundcard RX/TX (no virtual PipeWire cables required), live dual-trace oscilloscope, clickable RF waterfall, automatic & multi-channel decoding, Heard Stations list, ADIF 3.1.4 logbook, `rigctld`/`flrig` CAT control, `rotctld` rotor steering, and customizable F1–F8 macros.
-2. **`live_prefilter_gui.py` (Compact PipeWire Prefilter)** — Lightweight audio bridge for feeding cleaned audio to external apps like QSSTV, DireWolf, WSJT-X, or Fldigi.
-3. **`cli_prefilter.py` (Headless CLI)** — Zero-GUI terminal runner for SSH sessions, Raspberry Pi / field laptops, or systemd services (supports `--decode` for terminal decoding).
+| Interface | Source Command | Standalone Executable |
+| :--- | :--- | :--- |
+| **Full Shack Console** | `PYTHONPATH=. python3 shack_console_gui.py` | `./dist/ml-radio-shack` |
+| **Compact PipeWire Bridge** | `PYTHONPATH=. python3 live_prefilter_gui.py` | `./dist/ml-radio-shack --compact` |
+| **Headless CLI Runner** | `PYTHONPATH=. python3 cli_prefilter.py --tier heavy --auto --decode --multi` | `./dist/ml-radio-shack --cli --tier heavy --auto --decode --multi` |
 
----
-
-## 2. Model Tiers (Light vs. Heavy)
-* **`light` (Field / Battery):** Fast CPU-only V1/V2 models in `exports/light/`. Minimal latency and battery draw.
-* **`heavy` (Shack / Competition):** Higher-capacity V3 Complex STFT dual-path BiGRU (`HeavyTFDenoiser`), dilated TCN+BiGRU (`HeavySeqTracker` / `HeavyFMTracker`), and `128x128` `HeavyModeClassifier` in `exports/heavy/`. Uses `CUDAExecutionProvider` automatically when `onnxruntime-gpu` is installed, otherwise runs multi-threaded optimized CPU, and falls back to `light` if a heavy model is missing.
-
----
-
-## 3. DSP Controls & Audio Routing
-* **In Dev / Out Dev:** Select your transceiver USB audio codec directly—no PipeWire patchbay needed.
-* **Bypass (`Ctrl+B`):** Routes raw receiver audio straight through for instant A/B weak-signal verification.
-* **Wet Slider (`0–100%`):** Blends AI-denoised (`100%`) and raw receiver audio (`0%`). Try `75–85%` on weak SSB voice or CW if `100%` sounds slightly underwater.
-* **Auto (`Ctrl+A`):** Runs `AutoModeDetector` with 3-hit hysteresis to switch profiles automatically.
-* **Lock Auto (`Ctrl+K`):** Freezes automatic mode switching so a frame decode or QSO isn't interrupted.
-* **Multi-Decode (`Ctrl+M`):** Like WSJT-X/Fldigi, scans the passband (300–2800 Hz) and decodes up to 4 simultaneous CW, RTTY, or PSK31 signals at once, extracting callsigns and Maidenhead grids into the **Heard Stations** tab.
-* **Clickable Waterfall:** Click anywhere on the waterfall to move the red RX/TX audio offset cursor (in Hz). Active multi-decode channels appear as cyan tick marks.
+Useful launcher flags:
+- `--data-dir <path>` — Point the executable at a shared external folder for `exports/`, `sstv_images/`, `shack_log.adi`, and `shack_config.json`.
+- `--repo-dir <path>` — Point ML Studio at your source checkout so in-app PyTorch training and benchmarking work from the standalone binary.
+- `--version` — Print application version and exit.
 
 ---
 
-## 4. CAT Rig Control (`rigctld` & `flrig`)
-* **Hamlib `rigctld`:** Start Hamlib's daemon for your transceiver (example for Icom IC-7300):
-  `rigctld -m 3073 -r /dev/ttyUSB0 -s 19200 -t 4532`
-  Select **`rigctld`**, enter `127.0.0.1:4532`, and click **Connect**.
-* **Flrig XML-RPC:** Launch `flrig`, select **`flrig`**, enter `127.0.0.1:12345`, and click **Connect**.
-* Once connected, the VFO readout, S-meter, Band quick-jump buttons, PTT (`Ctrl+T`), and ADIF frequency/band fields all sync automatically.
+## 2. Model Tiers (`light` vs. `heavy` vs. `custom`)
+- **`light` (Field / Low-Power CPU):** Fast single-file ONNX models in `exports/light/` designed for minimal CPU load and battery draw.
+- **`heavy` (Shack / Weak-Signal):** High-resolution V3 Complex STFT dual-path BiGRU (`HeavyTFDenoiser`), dilated TCN+BiGRU (`HeavySeqTracker` / `HeavyFMTracker`), and `128x128` `HeavyModeClassifier` in `exports/heavy/`. Automatically uses CUDA when `onnxruntime-gpu` is available, otherwise multi-threaded optimized CPU, falling back to `light` if a heavy file is absent.
+- **`custom` (Live A/B Override):** Bind any external or INT8-quantized `.onnx` file to any profile in **ML Studio (`Ctrl+U`)** without restarting.
 
 ---
 
-## 5. Rotor Control (`rotctld`) & Great-Circle Steering
-* Start Hamlib's rotor daemon (example for Yaesu GS-232A):
-  `rotctld -m 601 -r /dev/ttyUSB1 -t 4533`
-* Open the **Rotor** tab, connect to `127.0.0.1:4533`, enter your **My Grid** (e.g. `EL96`) and a target Maidenhead grid (or double-click any station in **Heard Stations**).
-* Click **Point SP** (Short Path) or **Point LP** (Long Path) to rotate, or **STOP** to halt immediately.
+## 3. DSP Controls, Waterfall & Auto-Recording
+- **In / Out Audio Devices:** Talk directly to your transceiver USB audio codec (no PipeWire virtual cables required in the Shack Console).
+- **Bypass (`Ctrl+B`):** Routes raw receiver audio straight through for instant A/B verification.
+- **Wet Slider (`0–100%`):** Blends AI-denoised (`100%`) and raw receiver audio (`0%`). Try `75–85%` on weak CW or SSB voice if `100%` sounds slightly processed.
+- **TX Slider (`10–100%`):** Software TX audio drive trim—adjust to keep transceiver ALC at zero.
+- **BP (Passband):** Engages a 4th-order `300–2800 Hz` bandpass filter.
+- **Notch (Manual QRM Slicer):** **Right-click** anywhere on the waterfall to drop a sharp notch filter directly on an interfering carrier (cyan dashed line); uncheck **Notch** to disable.
+- **Left-Click Waterfall:** Tunes the red RX/TX audio cursor (`300–3000 Hz`). Active multi-stream channels appear as amber tick marks along the top edge.
+- **Auto (`Ctrl+A`) & Lock (`Ctrl+K`):** Enables 3-hit hysteresis automatic mode detection (paused automatically during TX) and locks the mode mid-QSO.
+- **Auto-Rec:** Saves non-blocking paired `_raw.wav`, `_denoised.wav`, and `_meta.json` clips into `training_captures/<mode>/` whenever real signal activity or a decode occurs, building your own OTA dataset.
 
 ---
 
-## 6. ADIF 3.1.4 Logging & Heard Stations
-* Every logged QSO appends a standard **ADIF 3.1.4** record to `shack_log.adi` (compatible with QLog, LoTW, QRZ, and Cloudlog) with automatic UTC date/time, band, frequency, ADIF mode/submode, and dupe warning.
-* Double-click any row in **Heard Stations** to pre-fill Callsign, Grid, and Rotor Azimuth.
-* Click **Export CSV** to generate `shack_log.csv`.
+## 4. Supported Modes & Dedicated Workspaces
+1. **CW, RTTY, PSK (`BPSK31/63/125`, `QPSK31/63`), Olivia/Contestia, MT63, DominoEX/THOR/FSQ, MFSK8/16/32/64:**
+   - **Fldigi-Style Multi-Stream Signal Browser:** Decodes up to 12 simultaneous passband streams in parallel; double-click any stream row to tune onto it.
+   - Mode-specific controls include CW WPM/Pitch + adaptive RX WPM, RTTY Mark/Space tuning bars + `USOS` / `REV`, `TxRSID`, and customizable `F1–F6` macros (`<MYCALL>`, `<CALL>`, `<GRID>`, `<RST>`, `<FREQ>`).
+2. **FT8 / JS8Call & FT4 / FT2:**
+   - UTC-aligned cycle progress bar (`15s` FT8, `7.5s` FT4, `3.8s` FT2, `6/10/15/30s` JS8), TX Even/Odd toggle, QSO stage buttons (`CQ`, `Reply`, `Report`, `RR73`, `@HB`), built-in passband carrier detector, and automatic `jt9` LDPC(174,91) decoding when WSJT-X is installed.
+3. **WSPR & MSK144:**
+   - **WSPR:** 2-minute UTC cycle collector, `1400–1600 Hz` 4-FSK spotter (with optional `wsprd` decode), and beacon TX.
+   - **MSK144:** Real-time 2000-baud meteor-scatter ping detector logging peak SNR and duration (ms).
+4. **Hellschreiber (`Feld-Hell`, `Slow-Hell`, `FSK-Hell 105/245`):**
+   - Live scrolling dual-row amber phosphor paper-tape display + real 5x7 bitmap text TX encoder.
+5. **SSTV (22 Modes + Auto-VIS + QSSTV Image/Template Studio):**
+   - **RX Imager:** Auto-detects VIS headers across Martin M1–M4, Scottie S1–S4/DX, Robot 36/72, PD 50/90/120/160/180/240/290, Wraase SC2-180, and Pasokon P3/P5/P7, scaling the decoded color frame smoothly to fit the viewport.
+   - **TX Gallery & Templates:** Click **Import Image(s)...** or **Folder...** to browse custom images, pick or edit a QSO template (`CQ SSTV`, `QSO Reply / RST`, `73 / QSL Card`), and click **TX This Image Now**.
+6. **WEFAX (`IOC576/120`, `IOC288/120`, `IOC576/60`):**
+   - Live HF weather chart scanline receiver, phasing sync indicator, PNG export, and start/phasing TX.
+7. **Unified Packet / APRS (`VHF/UHF 1200`, `HF 300`, `UHF 9600`):**
+   - **Auto Submode** automatically switches backend ONNX models and `12 kHz` / `48 kHz` sample rates based on incoming signal spectrum.
+   - Structured `From / To / Path / Payload` real CRC-16 AX.25 UI encoder/decoder paired with a **Live Interactive APRS Map** (pan/zoom, QTH range rings, uncompressed & Mic-E position decoding, cached OSM tiles with offline radar fallback).
+8. **Winlink ARQ Console:**
+   - Dedicated RMS/P2P session workflow with `VARA HF 2300/500`, `VARA FM`, `ARDOP 2000/500`, and `Packet Winlink` variant selectors, `Connect` / `Ping` / `Disconnect`, and an email Outbox composer.
+9. **Voice (`SSB / FM / AM`):**
+   - Sideband/bandwidth selector, live audio squelch (`-60 to -10 dBFS`), cleaned RX WAV recorder (`recordings/`), and 3-slot Digital Voice Keyer (DVK).
 
 ---
 
-## 7. TX Macros & Placeholder Tags
-Press **F1–F8** (or click the macro buttons) to transmit text-modulated audio (CW, RTTY, PSK31) or mode bursts, automatically keying CAT PTT when connected:
-* `<MYCALL>` — Your station callsign
-* `<CALL>` — Current QSO target callsign
-* `<GRID>` — Your Maidenhead QTH grid
-* `<RST>` — Current RST Sent field
-* `<FREQ>` — Current VFO frequency in MHz
+## 5. Rig Control, Rotor, Band Plan & DX Cluster
+- **Direct Hamlib (`Hamlib Radio...`):** Enumerates all installed Hamlib models (`rigctld -l`), scans `/dev/ttyUSB*` & `/dev/ttyACM*`, configures baud rate, PTT/DCD, CI-V address, and `-C` options, and manages a local daemon automatically.
+- **External `rigctld` & `flrig`:** Connect to `127.0.0.1:4532` (Hamlib) or `127.0.0.1:12345` (Flrig XML-RPC) for live VFO, S-meter, band switching, and CAT PTT.
+- **13-Band Calling Bar (`160m`–`.70m`) & Band Plan / Map Tab:** With **Auto-QSY** enabled, switching modes or bands tunes to that mode's standard calling frequency and recommended sideband. Double-click any calling frequency or click the visual FCC band plan strip to QSY.
+- **Rotor (`rotctld`):** Connect to `127.0.0.1:4533`, enter your **My Grid** and target Maidenhead grid (or double-click a heard station), and steer Short Path (**Point SP**) or Long Path (**Point LP**).
+- **DX Cluster Tab:** Connect to any Telnet DX Cluster (e.g., `dxc.nc7j.com:7373`); incoming spots populate the live Band Map and double-clicking any spot QSYs your rig and pre-fills the QSO Callsign.
 
 ---
 
-## 8. Keyboard Shortcuts (Hotkeys)
+## 6. WWV / WWVH Radio Clock Sync
+Open the **WWV Clock** tab to keep FT8/FT4/FT2 and ADIF timestamps accurate off-grid:
+1. Click a **WWV/WWVH (`2.5–25 MHz AM`)** or **CHU** frequency button to tune and enable the decoder.
+2. Click **Est QTH** to compute skywave propagation delay from Fort Collins/Kekaha to your grid square.
+3. Once 1 Hz ticks or a full 60-second 100 Hz BCD frame lock, click **Soft-Sync App Clock** (adjusts in-app UTC/cycle/ADIF timing with zero root privileges) or **Set Linux Clock (Root)** (updates the OS clock via `pkexec`).
+
+---
+
+## 7. ADIF 3.1.4 Logbook & POTA/SOTA
+- Every logged QSO (`Ctrl+L`) appends a standard **ADIF 3.1.4** record to `shack_log.adi` with automatic band, frequency, variant-accurate `MODE`/`SUBMODE`, `SIG`/`SIG_INFO` (for POTA/SOTA), dupe checking, and one-click **Export CSV**.
+
+---
+
+## 8. In-App ML Studio (`Ctrl+U`) & `./train_all`
+- **Models & Quantization:** Verify all ONNX files, **Import .onnx...** models into the active tier, run **Dynamic INT8 Quantization**, or bind custom model overrides live.
+- **Train Models:** Train any subset of all 20 Heavy or Light models with live log streaming and automatic session reload.
+- **CLI Orchestrator (`./train_all`):** Runs an interruptible, resumable full training + verification + benchmark queue with `Ctrl+C` checkpoint saving and automatic ONNX backup/rollback.
+
+---
+
+## 9. Keyboard Shortcuts
 | Hotkey | Action |
 | :--- | :--- |
 | **`F1` – `F6`** | Trigger TX Macros (`CQ`, `ANS`, `RST`, `QTH`, `73`, `BEACON`) |
 | **`F7`** | Send 1.5s Tune Carrier |
-| **`F8`** | Clear RX Decode Logs |
-| **`F12`** | Open This User Manual |
-| **`Ctrl+T`** | Toggle CAT PTT / Transmit |
+| **`F8`** | Clear RX Decode Logs / Pings |
+| **`F11`** | Toggle Fullscreen Window |
+| **`F12`** | Open Operator User Manual |
+| **`Ctrl+U`** | Open In-App ML Studio |
+| **`Ctrl+T`** | Toggle CAT PTT |
 | **`Esc`** | Emergency TX Abort & PTT OFF |
 | **`Ctrl+L`** | Log Current QSO to ADIF |
 | **`Ctrl+B`** | Toggle Prefilter Bypass |
 | **`Ctrl+A`** | Toggle Auto-Mode Detection |
 | **`Ctrl+K`** | Toggle Lock Auto-Switch |
-| **`Ctrl+M`** | Toggle Multi-Channel Decode |
+| **`Ctrl+M`** | Toggle Multi-Stream Decode |
+| **`Ctrl+Q`** | Save Config & Quit Cleanly |

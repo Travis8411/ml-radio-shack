@@ -15,6 +15,7 @@ from scipy.signal import stft as sp_stft, istft as sp_istft
 
 from common.profiles import PROFILES, resolve_model_path
 from auto_mode_detector import AutoModeDetector, MODE_TO_PROFILE_KEY
+from shack import __version__
 from shack.theme import PALETTE, WF_LUT, apply_dark_theme, ToolTip
 import json
 from tkinter import filedialog
@@ -65,7 +66,7 @@ DEFAULT_MACROS = [
 class ShackConsoleGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title("ML Radio Shack Console — Prefilter • Multi-Decode • CAT • Rotor • ADIF")
+        self.root.title(f"ML Radio Shack Console v{__version__} — Prefilter • Multi-Decode • CAT • Rotor • ADIF")
         self.root.geometry("1380x880")
         self.root.minsize(1140, 740)
         apply_dark_theme(self.root)
@@ -1143,6 +1144,8 @@ class ShackConsoleGUI:
         self.root.bind("<Control-k>", lambda _e: self.lock_auto_var.set(not self.lock_auto_var.get()))
         self.root.bind("<Control-m>", lambda _e: self.multi_var.set(not self.multi_var.get()))
         self.root.bind("<Control-u>", lambda _e: self._open_ml_studio())
+        self.root.bind("<F11>", lambda _e: self.root.attributes("-fullscreen", not bool(self.root.attributes("-fullscreen"))))
+        self.root.bind("<Control-q>", lambda _e: self._on_close())
 
     # --- MODE-SPECIFIC HANDLERS ---
 
@@ -1158,6 +1161,10 @@ class ShackConsoleGUI:
             "rot_addr": self.rot_addr_var.get(),
             "sstv_dir": self.sstv_dir_var.get(),
             "wet": self.wet_var.get(),
+            "tx_drive": self.tx_drive_var.get(),
+            "auto_qsy": bool(self.auto_qsy_var.get()),
+            "dx_host": self.dx_host_var.get(),
+            "wwv_prop_ms": float(self.wwv_prop_ms_var.get() or 0.0),
         }
         try:
             with open("shack_config.json", "w", encoding="utf-8") as f:
@@ -1191,6 +1198,14 @@ class ShackConsoleGUI:
                 self.sstv_dir_var.set(cfg["sstv_dir"])
             if "wet" in cfg:
                 self.wet_var.set(float(cfg["wet"]))
+            if "tx_drive" in cfg:
+                self.tx_drive_var.set(float(cfg["tx_drive"]))
+            if "auto_qsy" in cfg:
+                self.auto_qsy_var.set(bool(cfg["auto_qsy"]))
+            if cfg.get("dx_host"):
+                self.dx_host_var.set(str(cfg["dx_host"]))
+            if "wwv_prop_ms" in cfg:
+                self.wwv_prop_ms_var.set(float(cfg["wwv_prop_ms"]))
             self._sync_rt()
         except Exception:
             pass
@@ -1756,6 +1771,7 @@ class ShackConsoleGUI:
         self.qso_grid_var.set("")
         self.qso_name_var.set("")
         self.qso_notes_var.set("")
+        self.qso_sig_info_var.set("")
         self.status_var.set(f"Logged QSO: {rec['CALL']} ({rec['BAND']} {rec['MODE']}) -> {self.logger.path}")
 
     def _refresh_log_table(self):
