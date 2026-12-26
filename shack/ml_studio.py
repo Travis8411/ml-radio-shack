@@ -211,18 +211,23 @@ class MLStudioWindow:
 
         cfg = ttk.Frame(tab, style="Card.TFrame")
         cfg.pack(fill="x", pady=(0, 6))
+        self.train_tier_var = tk.StringVar(value="heavy")
         self.steps_var = tk.StringVar(value="4000")
         self.bs_var = tk.StringVar(value="4")
         self.lr_var = tk.StringVar(value="3e-4")
         self.resume_var = tk.BooleanVar(value=True)
+        self.quant_var = tk.BooleanVar(value=False)
 
+        ttk.Label(cfg, text="Tier:", style="Muted.TLabel").pack(side="left")
+        ttk.Combobox(cfg, textvariable=self.train_tier_var, values=["heavy", "light"], state="readonly", width=7).pack(side="left", padx=(2, 8))
         ttk.Label(cfg, text="Steps:", style="Muted.TLabel").pack(side="left")
         ttk.Entry(cfg, textvariable=self.steps_var, width=7).pack(side="left", padx=(2, 8))
         ttk.Label(cfg, text="Batch Size:", style="Muted.TLabel").pack(side="left")
         ttk.Entry(cfg, textvariable=self.bs_var, width=4).pack(side="left", padx=(2, 8))
         ttk.Label(cfg, text="LR:", style="Muted.TLabel").pack(side="left")
         ttk.Entry(cfg, textvariable=self.lr_var, width=7).pack(side="left", padx=(2, 8))
-        ttk.Checkbutton(cfg, text="Resume Checkpoint", variable=self.resume_var).pack(side="left", padx=4)
+        ttk.Checkbutton(cfg, text="Resume", variable=self.resume_var).pack(side="left", padx=3)
+        ttk.Checkbutton(cfg, text="INT8 (Light)", variable=self.quant_var).pack(side="left", padx=3)
 
         self.train_btn = ttk.Button(cfg, text="Start Training", style="Sage.TButton", command=self._start_training)
         self.train_btn.pack(side="right", padx=3)
@@ -261,15 +266,27 @@ class MLStudioWindow:
         if not chosen:
             messagebox.showwarning("No Modes Selected", "Check at least one mode to train.", parent=self.win)
             return
-        cmd = [
-            sys.executable, "-u", "train_heavy_all.py",
-            "--modes", *chosen,
-            "--steps", self.steps_var.get().strip() or "100",
-            "--batch-size", self.bs_var.get().strip() or "4",
-            "--lr", self.lr_var.get().strip() or "3e-4",
-        ]
-        if self.resume_var.get():
-            cmd.append("--resume")
+        if self.train_tier_var.get() == "light":
+            light_ok = [m for m in chosen if m not in ("sstv", "wefax")]
+            cmd = [
+                sys.executable, "-u", "train_light_all.py",
+                "--modes", *light_ok,
+                "--steps", self.steps_var.get().strip() or "1500",
+                "--batch-size", self.bs_var.get().strip() or "8",
+                "--lr", self.lr_var.get().strip() or "1e-3",
+            ]
+            if self.quant_var.get():
+                cmd.append("--quantize")
+        else:
+            cmd = [
+                sys.executable, "-u", "train_heavy_all.py",
+                "--modes", *chosen,
+                "--steps", self.steps_var.get().strip() or "100",
+                "--batch-size", self.bs_var.get().strip() or "4",
+                "--lr", self.lr_var.get().strip() or "3e-4",
+            ]
+            if self.resume_var.get():
+                cmd.append("--resume")
         self._run_subprocess(cmd, self.train_log, on_done=lambda: (self._refresh_models(), self._reload_sessions()))
 
     # --- TAB 3: BENCHMARKS & OTA TRAINING CAPTURES ---

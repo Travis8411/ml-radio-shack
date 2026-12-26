@@ -234,10 +234,10 @@ def _register_extended_profiles():
                     object.__setattr__(obj, nf, name)
         return obj
 
-    PROFILES["FT8 / JS8Call"] = _clone(base_tf, "FT8 / JS8Call", "ft8_js8_v3_heavy.onnx", 12000)
-    PROFILES["FT4 / FT2"] = _clone(base_tf, "FT4 / FT2", "ft4_ft2_v3_heavy.onnx", 12000)
-    PROFILES["Hellschreiber"] = _clone(base_seq, "Hellschreiber", "hell_v3_heavy.onnx", 12000)
-    PROFILES["WSPR"] = _clone(base_tf, "WSPR", "wspr_v3_heavy.onnx", 12000)
-    PROFILES["MSK144"] = _clone(base_tf, "MSK144", "msk144_v3_heavy.onnx", 12000)
+    PROFILES["FT8 / JS8Call"] = _clone(base_tf, "FT8 / JS8Call", "ft8_js8_denoise_v1.onnx", 12000)
+    PROFILES["FT4 / FT2"] = _clone(base_tf, "FT4 / FT2", "ft4_ft2_denoise_v1.onnx", 12000)
+    PROFILES["Hellschreiber"] = _clone(base_seq, "Hellschreiber", "hell_ook_v1.onnx", 12000)
+    PROFILES["WSPR"] = _clone(base_tf, "WSPR", "wspr_denoise_v1.onnx", 12000)
+    PROFILES["MSK144"] = _clone(base_tf, "MSK144", "msk144_denoise_v1.onnx", 12000)
 
 _register_extended_profiles()
