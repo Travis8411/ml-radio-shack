@@ -364,7 +364,7 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
         if step % 250 == 0:
             _save_ckpt_atomic(ckpt_path, step, model, opt)
 
-        if step == start_step + 1 or step % max(1, steps // 5) == 0 or step == steps:
+        if step == start_step + 1 or (step - start_step) % max(1, (steps - start_step) // 5) == 0 or step == steps:
             print(f"[LIGHT {mode:15s}] step {step:4d}/{steps} | {metric_txt} | {time.time()-t0:.1f}s", flush=True)
 
         if _STOP_REQUESTED:
@@ -372,7 +372,7 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
             print(f"[LIGHT {mode:15s}] Saved resumable checkpoint at step {step}/{steps}. Exiting cleanly.", flush=True)
             sys.exit(130)
 
-    _save_ckpt_atomic(ckpt_path, steps, model, opt)
+    _save_ckpt_atomic(ckpt_path, max(start_step, steps), model, opt)
 
     if kind == "wave":
         _export_single_file_onnx_atomic(
