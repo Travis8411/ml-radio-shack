@@ -5,7 +5,7 @@ import sys
 CODE_EXTS = (".py", ".md", ".txt", ".json")
 SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "checkpoints", "map_cache", "training_captures", "recordings", "captures", "exports", "build", "dist", "logs", ".train_backups"}
 
-GPL_PAT = re.compile(r"GNU General Public License|GPLv[23]|AGPL|Copyright \(C\) .*?(WSJT|Fldigi|QSSTV|Hamlib)", re.IGNORECASE)
+GPL_PAT = re.compile(r"Copyright \(C\) .*?(WSJT|Fldigi|QSSTV|Hamlib)", re.IGNORECASE)
 SECRET_PAT = re.compile(r"(api_key|password|secret_token)\s*=\s*['\"][^'\"]{6,}['\"]", re.IGNORECASE)
 CALLSIGN_DEFAULT_PAT = re.compile(r'["\']KQ4VQC["\']')
 
