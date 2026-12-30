@@ -1,3 +1,5 @@
+from common.profiles import is_ml_supported
+from shack.hw_accel import EP_CHOICES, set_runtime_hw_config, configure_math_env_defaults, format_hw_summary
 import argparse
 import os
 import sys
@@ -8,7 +10,8 @@ from scipy.signal import stft as sp_stft, istft as sp_istft
 
 from common.profiles import PROFILES, resolve_model_path
 from auto_mode_detector import AutoModeDetector, MODE_TO_PROFILE_KEY
-from shack.decoders import create_ort_session, MultiChannelDecoder
+from shack.decoders import create_ort_session, MultiChannelDecoder, profile_family
+from shack.analog_dsp import AnalogDSPChain
 
 
 class CLIPrefilter:
@@ -25,6 +28,7 @@ class CLIPrefilter:
 
         self.detector = AutoModeDetector("mode_classifier_v1.onnx", streak_needed=3)
         cls_tier = self.detector.set_tier(self.tier)
+        self.analog_dsp = AnalogDSPChain(sr=int(PROFILES[self.profile_name].sr))
         self.decoder = MultiChannelDecoder(sr=int(PROFILES[self.profile_name].sr))
         self.decoder.set_mode(self.profile_name, int(PROFILES[self.profile_name].sr))
         print(f"[INIT] Tier={self.tier} | Classifier={cls_tier} | Mode={self.profile_name}")
@@ -33,6 +37,8 @@ class CLIPrefilter:
 
     def _get_session(self, profile_name: str):
         key = (profile_name, self.tier)
+        if self.tier == "analog" or not is_ml_supported(self.profile_name):
+            return None, "analog"
         if key in self.sessions:
             return self.sessions[key], self.session_tiers[key]
         prof = PROFILES[profile_name]
@@ -75,7 +81,11 @@ class CLIPrefilter:
         sess, active_tier = self._get_session(self.profile_name)
         in_pk = float(np.max(np.abs(mono)) + 1e-9)
 
-        if self.bypass or sess is None:
+        if (self.tier == "analog" or not is_ml_supported(self.profile_name)) and not self.bypass:
+            denoised = self.analog_dsp.process(mono, sr, profile_family(self.profile_name))
+            n = min(len(mono), len(denoised))
+            out = (self.wet * denoised[:n] + (1.0 - self.wet) * mono[:n]).astype(np.float32)
+        elif self.bypass or sess is None:
             out = mono.astype(np.float32)
         else:
             in_name = sess.get_inputs()[0].name
@@ -114,7 +124,10 @@ def main():
     parser.add_argument("--in-dev", default=None, help="Input device index or name")
     parser.add_argument("--out-dev", default=None, help="Output device index or name")
     parser.add_argument("--mode", default=profile_keys[0], choices=profile_keys)
-    parser.add_argument("--tier", default="light", choices=["light", "heavy"])
+    parser.add_argument("--ep", choices=EP_CHOICES, default="auto", help="ONNX Runtime hardware Execution Provider")
+    parser.add_argument("--threads", type=int, default=0, help="ORT intra-op threads (0=auto)")
+    parser.add_argument("--workers", type=int, default=0, help="Background worker pool threads (0=auto)")
+    parser.add_argument("--tier", default="light", choices=["analog", "light", "heavy"])
     parser.add_argument("--wet", type=float, default=100.0, help="Wet/Dry mix 0-100%%")
     parser.add_argument("--bypass", action="store_true", help="Pass raw audio through")
     parser.add_argument("--auto", action="store_true", help="Enable auto mode detection")
@@ -123,6 +136,9 @@ def main():
     parser.add_argument("--multi", action="store_true", help="Enable multi-channel decoding")
     parser.add_argument("--blocksize", type=int, default=2048)
     args = parser.parse_args()
+    set_runtime_hw_config({'ep': args.ep, 'intra_threads': args.threads, 'worker_threads': args.workers})
+    configure_math_env_defaults(args.threads if args.threads > 0 else None)
+    print(format_hw_summary())
 
     if args.list_devices:
         print(sd.query_devices())

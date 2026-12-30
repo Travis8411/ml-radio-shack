@@ -44,3 +44,12 @@ logs/
 build/
 dist/
 *.spec
+exports/retired_ml/
+
+# Runtime & benchmark scratch artifacts
+decoded.txt
+jt9_wisdom.dat
+timer.out
+*.bak
+transcripts/
+benchmark_report.json

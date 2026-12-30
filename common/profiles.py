@@ -135,6 +135,12 @@ PROFILES: dict[str, ModeProfile] = {
 }
 
 def resolve_model_path(light_filename: str, tier: str = "light") -> tuple[str, str]:
+    if not is_ml_supported(light_filename):
+        return "", "analog"
+    if str(tier).lower() == "heavy" and prefers_light_until_retrained(light_filename):
+        tier = "light"
+    if str(tier).lower() == "analog":
+        return "", "analog"
     """Resolve an ONNX model path for 'light' or 'heavy' tier with automatic fallback.
 
     Returns (resolved_path, active_tier) where active_tier is 'heavy', 'light', or 'light (fallback)'.
@@ -235,9 +241,62 @@ def _register_extended_profiles():
         return obj
 
     PROFILES["FT8 / JS8Call"] = _clone(base_tf, "FT8 / JS8Call", "ft8_js8_denoise_v1.onnx", 12000)
+    PROFILES["JS8Call"] = _clone(base_tf, "JS8Call", "ft8_js8_denoise_v1.onnx", 12000)
     PROFILES["FT4 / FT2"] = _clone(base_tf, "FT4 / FT2", "ft4_ft2_denoise_v1.onnx", 12000)
     PROFILES["Hellschreiber"] = _clone(base_seq, "Hellschreiber", "hell_ook_v1.onnx", 12000)
     PROFILES["WSPR"] = _clone(base_tf, "WSPR", "wspr_denoise_v1.onnx", 12000)
     PROFILES["MSK144"] = _clone(base_tf, "MSK144", "msk144_denoise_v1.onnx", 12000)
+    PROFILES["JT65"] = _clone(base_tf, "JT65", "jt65_denoise_v1.onnx", 12000)
+    PROFILES["Q65"] = _clone(base_tf, "Q65", "q65_denoise_v1.onnx", 12000)
+    PROFILES["FreeDV"] = _clone(base_tf, "FreeDV", "freedv_denoise_v1.onnx", 12000)
+    PROFILES["DMR"] = _clone(base_seq, "DMR", "dmr_denoise_v1.onnx", 48000)
+    PROFILES["P25"] = _clone(base_seq, "P25", "p25_denoise_v1.onnx", 48000)
+    PROFILES["M17"] = _clone(base_seq, "M17", "m17_denoise_v1.onnx", 48000)
+    PROFILES["JTTY (31.25 baud 4-GFSK)"] = _clone(base_tf, "JTTY (31.25 baud 4-GFSK)", "jtty_denoise_v1.onnx", 12000)
 
 _register_extended_profiles()
+
+# Active ML denoisers (12 families + mode_classifier for AutoModeDetector)
+ML_ENABLED_FAMILIES = frozenset({
+    "ssb_voice", "sstv", "wefax", "hell", "cw", "mode_classifier",
+    "rtty", "hf300", "vhf1200", "pkt9600",
+    "olivia", "ifk", "mfsk16", "jtty", "psk31", "mt63",
+})
+ML_ENABLED_STEM_PREFIXES = (
+    "ssb_voice", "sstv", "wefax", "hell", "cw_", "mode_classifier",
+    "rtty", "hf300", "packet_hf300", "vhf1200", "packet_vhf1200",
+    "pkt9600", "packet_9600", "olivia", "ifk", "dominoex", "mfsk16", "jtty", "psk31", "mt63",
+)
+# Route these to Light even when Tier='heavy' until their fixed Heavy models pass re-bench
+PREFER_LIGHT_PREFIXES = ()
+
+
+def is_ml_supported(identifier: str) -> bool:
+    s = (identifier or "").strip().lower()
+    if not s:
+        return False
+    if s in ML_ENABLED_FAMILIES:
+        return True
+    base = s.replace("\\", "/").rsplit("/", 1)[-1]
+    if base.endswith(".onnx"):
+        return base.startswith(ML_ENABLED_STEM_PREFIXES)
+    return any(tok in s for tok in (
+        "ssb voice", "sstv", "wefax", "hell", "cw (", "morse", "classifier",
+        "rtty", "hf packet", "300 baud", "vhf/uhf packet", "1200 baud",
+        "packet 9600", "olivia", "ifk", "dominoex", "mfsk16", "jtty", "psk31", "mt63",
+    ))
+
+
+def prefers_light_until_retrained(identifier: str) -> bool:
+    s = (identifier or "").strip().lower().replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(PREFER_LIGHT_PREFIXES) and s.startswith(PREFER_LIGHT_PREFIXES)
+
+def get_fm_unscale(identifier: str, tier: str = "heavy") -> tuple[float, float]:
+    """Return (scale, offset) so freq_hz = scale * out + offset matches model training."""
+    s = (identifier or "").strip().lower().replace("\\", "/").rsplit("/", 1)[-1]
+    t = (tier or "").strip().lower()
+    if "sstv_prefilter_v2" in s or (t == "light" and "sstv" in s):
+        return 1300.0, 1100.0
+    if "wefax_v1" in s or (t == "light" and "wefax" in s):
+        return 1000.0, 1400.0
+    return 800.0, 1900.0

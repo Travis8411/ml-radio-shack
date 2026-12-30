@@ -1,3 +1,8 @@
+from modes.dv_digital_mode import make_dmr_signal, make_p25_signal, make_m17_signal
+from shack.hw_accel import (
+    TORCH_DEVICE_CHOICES, AMP_CHOICES, select_torch_backend, select_torch_device,
+    resolve_amp_dtype, configure_torch_threads,
+)
 import argparse
 import os
 import signal
@@ -14,6 +19,7 @@ from auto_mode_detector import audio_to_spec_64x128
 from modes.ft_js8_mode import make_ft8_js8_signal, make_ft4_ft2_signal
 from modes.hell_mode import make_hell_segment
 from modes.wspr_msk_mode import make_wspr_signal, make_msk144_signal
+from modes.jt_freedv_mode import make_jt65_signal, make_q65_signal, make_freedv_signal
 import train_heavy_all as tha
 
 # Exact light filenames matching exports/light/ and common/profiles.py
@@ -23,7 +29,11 @@ LIGHT_SPECS = {
     "ft4_ft2":   ("wave", "ft4_ft2_denoise_v1.onnx",  12000, 12288),
     "wspr":      ("wave", "wspr_denoise_v1.onnx",     12000, 12288),
     "msk144":    ("wave", "msk144_denoise_v1.onnx",   12000, 8192),
+    "jt65":      ("wave", "jt65_denoise_v1.onnx",     12000, 12288),
+    "q65":       ("wave", "q65_denoise_v1.onnx",      12000, 12288),
+    "freedv":    ("wave", "freedv_denoise_v1.onnx",   12000, 12288),
     "hell":      ("seq",  "hell_ook_v1.onnx",         12000, 8192),
+    "jtty":      ("wave", "jtty_denoise_v1.onnx",     12000, 8192),
     # Existing light modes (optional slim single-file rebuild)
     "ifk":       ("wave", "dominoex_denoise_v1.onnx", 12000, 8192),
     "mfsk16":    ("wave", "mfsk16_denoise_v1.onnx",   12000, 8192),
@@ -37,6 +47,9 @@ LIGHT_SPECS = {
     "hf300":     ("seq",  "packet_hf300_v1.onnx",     12000, 8192),
     "vhf1200":   ("seq",  "packet_vhf1200_v1.onnx",   12000, 8192),
     "pkt9600":   ("seq",  "packet_9600_v1.onnx",      48000, 16384),
+    "dmr":       ("seq",  "dmr_denoise_v1.onnx",      48000, 16384),
+    "p25":       ("seq",  "p25_denoise_v1.onnx",      48000, 16384),
+    "m17":       ("seq",  "m17_denoise_v1.onnx",      48000, 16384),
     "mode_classifier": ("cls", "mode_classifier_v1.onnx", 12000, 12000),
 }
 
@@ -51,7 +64,7 @@ def _on_sigint(_signum, _frame):
 
 def _get_classifier_classes() -> list[str]:
     import auto_mode_detector as amd
-    for attr in ("MODE_CLASSES", "CLASS_NAMES", "MODES", "LABELS"):
+    for attr in ("CLASSES", "MODE_CLASSES", "CLASS_NAMES", "MODES", "LABELS"):
         val = getattr(amd, attr, None)
         if isinstance(val, (list, tuple)) and len(val) >= 10:
             return list(val)
@@ -119,61 +132,25 @@ class LightModeClassifier(nn.Module):
         return self.net(spec)
 
 
-def _add_channel_impairments(clean: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    x = clean.astype(np.float32).copy()
-    if rng.random() < 0.55:
-        t = np.linspace(0.0, 1.0, len(x), dtype=np.float32)
-        x = x * (0.65 + 0.35 * np.sin(2.0 * np.pi * rng.uniform(0.3, 2.5) * t + rng.uniform(0, 6.28)))
-    snr_db = float(rng.uniform(-8.0, 16.0))
-    sig_p = float(np.mean(x ** 2) + 1e-8)
-    noise_p = sig_p / (10.0 ** (snr_db / 10.0))
-    noisy = x + rng.normal(0.0, np.sqrt(noise_p), size=len(x)).astype(np.float32)
-    if rng.random() < 0.25:
-        pos = int(rng.integers(0, max(1, len(x) - 64)))
-        w = int(rng.integers(8, 48))
-        noisy[pos:pos + w] += rng.normal(0.0, np.sqrt(sig_p) * rng.uniform(1.5, 4.0), size=w).astype(np.float32)
-    peak = float(np.max(np.abs(noisy)) + 1e-6)
-    if peak > 1.0:
-        noisy /= peak
+def _add_channel_impairments(
+    clean: np.ndarray,
+    rng: np.random.Generator,
+    sr: int = 12000,
+    mode: str | None = None,
+    qrm_prob: float = 0.40,
+) -> np.ndarray:
+    """Parity HF/VHF channel simulator matching train_heavy_all.py (SNR -8..14 dB + QRM + dereverb)."""
+    x = np.asarray(clean, dtype=np.float32)
+    snr_db = float(rng.uniform(-8.0, 14.0))
+    noisy = tha.simulate_hf_ssb(x, sr, snr_db=snr_db)
+    t = np.arange(len(noisy), dtype=np.float32) / float(sr)
+    noisy = tha._add_qrm(noisy, sr, t, rng, prob=qrm_prob, exclude_mode=mode)
+    noisy = tha._add_multipath_reverb(noisy, sr, rng, prob=0.35)
     return noisy.astype(np.float32)
 
 
 def _synth_clean_wave(mode: str, win_len: int, sr: int, rng: np.random.Generator) -> np.ndarray:
-    if mode == "ft8_js8":
-        return make_ft8_js8_signal(win_len, sr, variant="FT8" if rng.random() < 0.5 else "JS8", rng=rng)
-    if mode == "ft4_ft2":
-        return make_ft4_ft2_signal(win_len, sr, variant="FT4" if rng.random() < 0.5 else "FT2", rng=rng)
-    if mode == "wspr":
-        return make_wspr_signal(win_len, sr, rng=rng)
-    if mode == "msk144":
-        return make_msk144_signal(win_len, sr, rng=rng)
-    if mode == "ssb_voice":
-        fn = getattr(tha, "make_ssb_voice_segment", None)
-        if callable(fn):
-            return fn(win_len, sr, rng=rng)
-    for fn_name in ("_synth_tf", "synth_tf_clean", "_make_tf_clean"):
-        fn = getattr(tha, fn_name, None)
-        if callable(fn):
-            return fn(mode, win_len, sr, rng)
-    from modes.mfsk_modes import make_dominoex_signal, make_mfsk16_signal
-    from modes.psk_mode import make_psk31_signal
-    from modes.winlink_mode import make_winlink_signal
-    from modes.olivia_mode import make_olivia_signal
-    from modes.mt63_mode import make_mt63_signal
-    if mode == "ifk":
-        return make_dominoex_signal(win_len, sr, rng=rng)
-    if mode == "mfsk16":
-        return make_mfsk16_signal(win_len, sr, rng=rng)
-    if mode == "psk31":
-        return make_psk31_signal(win_len, sr, rng=rng)
-    if mode == "winlink":
-        return make_winlink_signal(win_len, sr, rng=rng)
-    if mode == "olivia":
-        return make_olivia_signal(win_len, sr, rng=rng)
-    if mode == "mt63":
-        return make_mt63_signal(win_len, sr, rng=rng)
-    t = np.arange(win_len, dtype=np.float32) / float(sr)
-    return (0.5 * np.sin(2.0 * np.pi * rng.uniform(500, 1800) * t)).astype(np.float32)
+    return np.asarray(tha.synth_clean_waveform(mode, win_len, sr, rng), dtype=np.float32)
 
 
 def _synth_seq_pair(mode: str, win_len: int, sr: int, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
@@ -190,18 +167,24 @@ def _synth_seq_pair(mode: str, win_len: int, sr: int, rng: np.random.Generator) 
     if mode == "hf300":
         from modes.packet_afsk import make_ax25_mark_mask, _synth_afsk
         m = make_ax25_mark_mask(win_len, sr, 300.0, rng)
-        return _synth_afsk(m, sr, 1600.0, 1800.0, rng), m.astype(np.float32)
+        f_m, f_s = (1600.0, 1800.0) if rng.random() < 0.6 else (2110.0, 2310.0)
+        return _synth_afsk(m, sr, f_m, f_s, rng), m.astype(np.float32)
     if mode == "vhf1200":
         from modes.packet_afsk import make_ax25_mark_mask, _synth_afsk
         m = make_ax25_mark_mask(win_len, sr, 1200.0, rng)
         return _synth_afsk(m, sr, 1200.0, 2200.0, rng), m.astype(np.float32)
+    if mode == "dmr":
+        w = make_dmr_signal(win_len, sr=sr, rng=rng); return w, (np.abs(w) > 0.15).astype(np.float32)
+    if mode == "p25":
+        w = make_p25_signal(win_len, sr=sr, rng=rng); return w, (np.abs(w) > 0.15).astype(np.float32)
+    if mode == "m17":
+        w = make_m17_signal(win_len, sr=sr, rng=rng); return w, (np.abs(w) > 0.15).astype(np.float32)
     from modes.packet9600_mode import make_packet9600_segment
     return make_packet9600_segment(win_len, sr=sr, baud=9600.0, rng=rng)
 
 
 def _wav_to_iq_amp(wav: np.ndarray) -> np.ndarray:
-    an = hilbert(wav.astype(np.float64))
-    return np.stack([an.real, an.imag, np.abs(an)], axis=0).astype(np.float32)
+    return tha.audio_to_iq_features(wav)
 
 
 def _save_ckpt_atomic(ckpt_path: str, step: int, model: nn.Module, opt: torch.optim.Optimizer):
@@ -216,10 +199,15 @@ def _load_ckpt(ckpt_path: str, model: nn.Module, opt: torch.optim.Optimizer, dev
         return 0
     try:
         ck = torch.load(ckpt_path, map_location=device, weights_only=True)
-        model.load_state_dict(ck["model"])
-        opt.load_state_dict(ck["opt"])
+        exact, n_xfer = tha._load_state_partial(model, ck["model"])
+        if exact and "opt" in ck:
+            try:
+                opt.load_state_dict(ck["opt"])
+            except Exception:
+                pass
         st = int(ck.get("step", 0))
-        print(f"  [RESUME] Loaded {ckpt_path} @ step {st}", flush=True)
+        tag = "exact" if exact else f"partial-head ({n_xfer} tensors)"
+        print(f"  [RESUME] Loaded {ckpt_path} @ step {st} [{tag}]", flush=True)
         return st
     except Exception as e:
         print(f"  [WARN] Could not resume {ckpt_path} ({e}) — starting fresh.", flush=True)
@@ -268,7 +256,7 @@ def _export_single_file_onnx_atomic(
     print(f"  [EXPORT] {out_path} ({os.path.getsize(out_path) / 1024.0:.1f} KB)", flush=True)
 
 
-def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: torch.device, quantize: bool, resume: bool):
+def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: torch.device, quantize: bool, resume: bool, amp_pref: str = 'auto'):
     kind, fname, sr, win_len = LIGHT_SPECS[mode]
     out_path = os.path.join("exports", "light", fname)
     ckpt_path = os.path.join("checkpoints", "light", f"{mode}.pt")
@@ -286,31 +274,39 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
 
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     start_step = _load_ckpt(ckpt_path, model, opt, device) if resume else 0
+    for pg in opt.param_groups:
+        pg['lr'] = lr
+        pg['initial_lr'] = lr
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, steps - start_step), eta_min=5e-5)
+    amp_dtype, use_scaler = resolve_amp_dtype(str(device), amp_pref)
+    scaler = torch.amp.GradScaler('cuda', enabled=use_scaler) if (use_scaler and hasattr(torch, 'amp')) else None
 
     for step in range(start_step + 1, steps + 1):
         if kind == "wave":
             xs, ys = [], []
             for _ in range(batch_size):
                 clean = _synth_clean_wave(mode, win_len, sr, rng)
-                xs.append(_add_channel_impairments(clean, rng)[None, :])
+                xs.append(_add_channel_impairments(clean, rng, sr=sr, mode=mode)[None, :])
                 ys.append(clean[None, :])
             xb = torch.from_numpy(np.stack(xs)).to(device)
             yb = torch.from_numpy(np.stack(ys)).to(device)
             pred = model(xb)
-            p_stft = torch.stft(pred[:, 0], n_fft=512, hop_length=128, return_complex=True).abs()
-            y_stft = torch.stft(yb[:, 0], n_fft=512, hop_length=128, return_complex=True).abs()
+            _hw = torch.hann_window(512, device=xb.device)
+            p_stft = torch.stft(pred[:, 0], n_fft=512, hop_length=128, window=_hw, return_complex=True).abs()
+            y_stft = torch.stft(yb[:, 0], n_fft=512, hop_length=128, window=_hw, return_complex=True).abs()
             loss = F.l1_loss(pred, yb) + 0.5 * F.l1_loss(torch.log1p(p_stft), torch.log1p(y_stft))
             metric_txt = f"loss={loss.item():.4f}"
         elif kind == "seq":
             xs, ys, gs = [], [], []
             for _ in range(batch_size):
-                if rng.random() < 0.15:
-                    noisy = rng.normal(0.0, 0.25, size=win_len).astype(np.float32)
+                if rng.random() < 0.20:
+                    snr_n = float(rng.uniform(-6.0, 12.0))
+                    noisy = tha.simulate_hf_ssb(np.zeros(win_len, dtype=np.float32), sr, snr_db=snr_n)
                     target = np.zeros(win_len, dtype=np.float32)
                     gate = np.zeros(win_len, dtype=np.float32)
                 else:
                     clean, target = _synth_seq_pair(mode, win_len, sr, rng)
-                    noisy = _add_channel_impairments(clean, rng)
+                    noisy = _add_channel_impairments(clean, rng, sr=sr, mode=mode)
                     gate = np.ones(win_len, dtype=np.float32)
                 xs.append(_wav_to_iq_amp(noisy))
                 ys.append(target[None, :])
@@ -319,7 +315,7 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
             yb = torch.from_numpy(np.stack(ys)).to(device)
             gb = torch.from_numpy(np.stack(gs)).to(device)
             main_out, gate_logit = model(xb)
-            loss = F.binary_cross_entropy_with_logits(main_out, yb) + 0.3 * F.binary_cross_entropy_with_logits(gate_logit, gb)
+            loss = tha.seq_loss(main_out, gate_logit, yb, gb)
             metric_txt = f"loss={loss.item():.4f}"
         else:
             xs, ys = [], []
@@ -327,21 +323,21 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
                 c_idx = int(rng.integers(0, len(classes)))
                 cname = classes[c_idx]
                 if cname in ("noise", "silence", "unknown"):
-                    noisy = rng.normal(0.0, 0.25, size=win_len).astype(np.float32)
+                    noisy = tha.simulate_hf_ssb(np.zeros(win_len, dtype=np.float32), sr, snr_db=float(rng.uniform(-6.0, 12.0)))
                 elif cname == "sstv":
                     from modes.sstv_mode import make_sstv_martin1_segment
                     clean, _ = make_sstv_martin1_segment(win_len, sr, rng)
-                    noisy = _add_channel_impairments(clean, rng)
+                    noisy = _add_channel_impairments(clean, rng, sr=sr, mode=cname)
                 elif cname == "wefax":
                     from modes.wefax_mode import make_wefax_segment
                     clean, _ = make_wefax_segment(win_len, sr, rng=rng)
-                    noisy = _add_channel_impairments(clean, rng)
-                elif cname in ("cw", "rtty", "hf300", "vhf1200", "pkt9600", "hell"):
+                    noisy = _add_channel_impairments(clean, rng, sr=sr, mode=cname)
+                elif cname in ("cw", "rtty", "hf300", "vhf1200", "pkt9600", "hell", "dmr", "p25", "m17"):
                     clean, _ = _synth_seq_pair(cname, win_len, sr, rng)
-                    noisy = _add_channel_impairments(clean, rng)
+                    noisy = _add_channel_impairments(clean, rng, sr=sr, mode=cname)
                 else:
                     clean = _synth_clean_wave(cname, win_len, sr, rng)
-                    noisy = _add_channel_impairments(clean, rng)
+                    noisy = _add_channel_impairments(clean, rng, sr=sr, mode=cname)
                 sp = audio_to_spec_64x128(noisy, sr=sr)
                 if sp.ndim == 4:
                     sp = sp[0]
@@ -356,10 +352,18 @@ def train_light_mode(mode: str, steps: int, batch_size: int, lr: float, device: 
             acc = (logits.argmax(dim=1) == yb).float().mean().item() * 100.0
             metric_txt = f"loss={loss.item():.4f} acc={acc:5.1f}%"
 
-        opt.zero_grad()
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-        opt.step()
+        opt.zero_grad(set_to_none=True)
+        if scaler is not None and scaler.is_enabled():
+            scaler.scale(loss).backward()
+            scaler.unscale_(opt)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            scaler.step(opt)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
+            opt.step()
+        sched.step()
 
         if step % 250 == 0:
             _save_ckpt_atomic(ckpt_path, step, model, opt)
@@ -408,12 +412,17 @@ def main():
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--quantize", action="store_true")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--device", choices=TORCH_DEVICE_CHOICES, default="auto")
+    parser.add_argument("--amp", choices=AMP_CHOICES, default="auto")
+    parser.add_argument("--threads", type=int, default=0)
     args = parser.parse_args()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[LIGHT TRAINER] Device={device} | Modes={args.modes} | Steps={args.steps} | Resume={args.resume}", flush=True)
+    configure_torch_threads(args.threads if args.threads > 0 else None)
+    dev_str, backend_lbl, _ = select_torch_backend(args.device)
+    device = select_torch_device(args.device)
+    print(f"[LIGHT TRAINER] Device={device} ({backend_lbl}) | AMP={args.amp} | Modes={args.modes} | Steps={args.steps} | Resume={args.resume}", flush=True)
     for m in args.modes:
-        train_light_mode(m, args.steps, args.batch_size, args.lr, device, args.quantize, args.resume)
+        train_light_mode(m, args.steps, args.batch_size, args.lr, device, args.quantize, args.resume, amp_pref=args.amp)
 
 
 if __name__ == "__main__":

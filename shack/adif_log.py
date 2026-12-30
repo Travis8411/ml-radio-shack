@@ -29,6 +29,18 @@ def map_adif_mode(profile_name: str, variant: str = "") -> tuple[str, str]:
         return "MFSK", "WSPR"
     if "msk144" in v:
         return "MSK144", ""
+    if "jt65" in v:
+        return "JT65", ""
+    if "q65" in v:
+        return "MFSK", "Q65"
+    if "freedv" in v or "rade" in v:
+        return "FREEDV", ""
+    if "dmr" in v:
+        return "DIGITALVOICE", "DMR"
+    if "p25" in v:
+        return "DIGITALVOICE", "P25"
+    if "m17" in v:
+        return "DIGITALVOICE", "M17"
     if "hell" in v:
         return "HELL", ""
     if "vara fm" in v:
@@ -76,6 +88,18 @@ def map_adif_mode(profile_name: str, variant: str = "") -> tuple[str, str]:
         return "MFSK", "WSPR"
     if "msk144" in p:
         return "MSK144", ""
+    if "jt65" in p:
+        return "JT65", ""
+    if "q65" in p:
+        return "MFSK", "Q65"
+    if "freedv" in p:
+        return "FREEDV", ""
+    if p == "dmr" or "dmr" in p:
+        return "DIGITALVOICE", "DMR"
+    if p == "p25" or "p25" in p:
+        return "DIGITALVOICE", "P25"
+    if p == "m17" or "m17" in p:
+        return "DIGITALVOICE", "M17"
     if "hell" in p:
         return "HELL", ""
     if "cw" in p:

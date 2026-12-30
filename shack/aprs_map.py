@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from shack.theme import PALETTE
-from shack.rig_rotor import grid_to_latlon
+from shack.rig_rotor import grid_to_latlon, grid_bounds
 
 try:
     from PIL import Image, ImageTk
@@ -108,13 +108,15 @@ def _haversine_km(lat1, lon1, lat2, lon2) -> float:
 
 
 class APRSMapWidget(ttk.Frame):
-    """Live interactive APRS map with optional OSM tiles (cached) and dark tactical radar fallback."""
+    """Live interactive APRS map with exact QTH lat/lon, Maidenhead grid box, OSM tiles & radar fallback."""
 
-    def __init__(self, parent, qth_grid: str = "EL96"):
+    def __init__(self, parent, qth_grid: str = "EL96", qth_latlon: tuple[float, float] | None = None):
         super().__init__(parent, style="Card.TFrame")
-        qth = grid_to_latlon(qth_grid) or (26.07, -80.25)
-        self.qth_lat, self.qth_lon = qth
-        self.center_lat, self.center_lon = qth
+        self.qth_grid = (qth_grid or "EL96").strip().upper()
+        qth = qth_latlon if qth_latlon is not None else (grid_to_latlon(self.qth_grid) or (26.5, -81.0))
+        self.qth_lat, self.qth_lon = float(qth[0]), float(qth[1])
+        self.qth_is_exact = qth_latlon is not None
+        self.center_lat, self.center_lon = self.qth_lat, self.qth_lon
         self.zoom = 9
         self.use_tiles = tk.BooleanVar(value=HAS_PIL)
         self.stations: dict[str, dict] = {}
@@ -128,10 +130,17 @@ class APRSMapWidget(ttk.Frame):
         ttk.Button(bar, text="-", width=3, command=lambda: self._zoom(-1)).pack(side="left", padx=1)
         ttk.Button(bar, text="Center QTH", command=self.center_on_qth).pack(side="left", padx=4)
         ttk.Checkbutton(bar, text="OSM Tiles", variable=self.use_tiles, command=self.redraw).pack(side="left", padx=4)
-        self.info_lbl = ttk.Label(bar, text="0 stations plotted", style="Muted.TLabel")
+        mode_tag = "exact" if self.qth_is_exact else "grid center"
+        self.info_lbl = ttk.Label(
+            bar,
+            text=f"QTH {self.qth_grid} ({self.qth_lat:.4f}, {self.qth_lon:.4f}) [{mode_tag}]",
+            style="Muted.TLabel",
+        )
         self.info_lbl.pack(side="right", padx=4)
 
-        self.canvas = tk.Canvas(self, bg="#0c1118", highlightthickness=1, highlightbackground=PALETTE["border"], cursor="fleur")
+        self.canvas = tk.Canvas(
+            self, bg="#0c1118", highlightthickness=1, highlightbackground=PALETTE["border"], cursor="fleur"
+        )
         self.canvas.pack(fill="both", expand=True, padx=4, pady=(0, 4))
         self.canvas.bind("<Configure>", lambda _e: self.redraw())
         self.canvas.bind("<ButtonPress-1>", self._on_press)
@@ -140,11 +149,21 @@ class APRSMapWidget(ttk.Frame):
         self.canvas.bind("<Button-4>", lambda _e: self._zoom(1))
         self.canvas.bind("<Button-5>", lambda _e: self._zoom(-1))
 
-    def set_qth_grid(self, grid: str):
-        ll = grid_to_latlon(grid)
+    def set_qth(self, grid: str, latlon: tuple[float, float] | None = None, recenter: bool = False):
+        self.qth_grid = (grid or self.qth_grid).strip().upper()
+        ll = latlon if latlon is not None else grid_to_latlon(self.qth_grid)
         if ll:
-            self.qth_lat, self.qth_lon = ll
+            self.qth_lat, self.qth_lon = float(ll[0]), float(ll[1])
+            self.qth_is_exact = latlon is not None
+            if recenter:
+                self.center_lat, self.center_lon = self.qth_lat, self.qth_lon
+            mode_tag = "exact" if self.qth_is_exact else "grid center"
+            if self.info_lbl.winfo_exists():
+                self.info_lbl.config(text=f"QTH {self.qth_grid} ({self.qth_lat:.4f}, {self.qth_lon:.4f}) [{mode_tag}]")
             self.redraw()
+
+    def set_qth_grid(self, grid: str):
+        self.set_qth(grid, latlon=None, recenter=False)
 
     def center_on_qth(self):
         self.center_lat, self.center_lon = self.qth_lat, self.qth_lon
@@ -159,7 +178,8 @@ class APRSMapWidget(ttk.Frame):
             "comment": comment,
             "utc": time.strftime("%H:%M:%S", time.gmtime()),
         }
-        self.info_lbl.config(text=f"{len(self.stations)} station(s) | Last: {call.upper()}")
+        if self.info_lbl.winfo_exists():
+            self.info_lbl.config(text=f"{len(self.stations)} station(s) | Last: {call.upper()}")
         self.redraw()
 
     def _zoom(self, delta: int):
@@ -168,7 +188,6 @@ class APRSMapWidget(ttk.Frame):
 
     def _on_press(self, event):
         self._drag_last = (event.x, event.y)
-        # Check if user clicked near a station pin
         w = max(1, self.canvas.winfo_width())
         h = max(1, self.canvas.winfo_height())
         cx, cy = _latlon_to_world_px(self.center_lat, self.center_lon, self.zoom)
@@ -177,7 +196,10 @@ class APRSMapWidget(ttk.Frame):
             px, py = w / 2.0 + (sx - cx), h / 2.0 + (sy - cy)
             if math.hypot(event.x - px, event.y - py) <= 12:
                 dist = _haversine_km(self.qth_lat, self.qth_lon, st["lat"], st["lon"])
-                self.info_lbl.config(text=f"{st['call']} ({st['lat']:.3f}, {st['lon']:.3f}) • {dist:.1f} km • {st['comment'][:30]}")
+                if self.info_lbl.winfo_exists():
+                    self.info_lbl.config(
+                        text=f"{st['call']} ({st['lat']:.3f}, {st['lon']:.3f}) • {dist:.1f} km • {st['comment'][:30]}"
+                    )
                 break
 
     def _on_drag(self, event):
@@ -188,7 +210,7 @@ class APRSMapWidget(ttk.Frame):
         cx, cy = _latlon_to_world_px(self.center_lat, self.center_lon, self.zoom)
         nx, ny = cx - dx, cy - dy
         n = 2.0 ** self.zoom * 256.0
-        self.center_lon = (nx / n) * 360.0 - 180.0
+        self.center_lon = ((nx / n) * 360.0 - 180.0 + 180.0) % 360.0 - 180.0
         lat_rad = math.atan(math.sinh(math.pi * (1.0 - 2.0 * ny / n)))
         self.center_lat = max(-84.0, min(84.0, math.degrees(lat_rad)))
         self.redraw()
@@ -208,18 +230,21 @@ class APRSMapWidget(ttk.Frame):
                         data = f.read()
                 else:
                     url = f"https://tile.openstreetmap.org/{z}/{tx}/{ty}.png"
-                    req = urllib.request.Request(url, headers={"User-Agent": "MLRadioShackConsole/1.0"})
+                    req = urllib.request.Request(url, headers={"User-Agent": "MLRadioShackConsole/1.1"})
                     with urllib.request.urlopen(req, timeout=4.0) as resp:
                         data = resp.read()
                     with open(cache_file, "wb") as f:
                         f.write(data)
                 im = Image.open(io.BytesIO(data)).convert("RGB")
-                # Darken OSM tiles slightly so amber/sage station pins pop
                 im = im.point(lambda p: int(p * 0.55))
+
                 def _store():
+                    if not self.winfo_exists():
+                        return
                     self._tile_imgs[key] = ImageTk.PhotoImage(im)
                     self._tile_pending.discard(key)
                     self.redraw()
+
                 self.after(0, _store)
             except Exception:
                 self._tile_pending.discard(key)
@@ -234,14 +259,15 @@ class APRSMapWidget(ttk.Frame):
         h = max(120, self.canvas.winfo_height())
         cx, cy = _latlon_to_world_px(self.center_lat, self.center_lon, self.zoom)
 
-        # 1. Background OSM Tiles (if enabled & available)
+        # 1. Background OSM Tiles
         if self.use_tiles.get() and HAS_PIL:
-            max_t = (1 << self.zoom)
+            max_t = 1 << self.zoom
             x0, y0 = int((cx - w / 2.0) // 256), int((cy - h / 2.0) // 256)
             x1, y1 = int((cx + w / 2.0) // 256), int((cy + h / 2.0) // 256)
             for tx in range(x0, x1 + 1):
                 for ty in range(max(0, y0), min(max_t, y1 + 1)):
-                    key = (self.zoom, tx % max_t, ty)
+                    tx_w = tx % max_t
+                    key = (self.zoom, tx_w, ty)
                     px = w / 2.0 + (tx * 256.0 - cx)
                     py = h / 2.0 + (ty * 256.0 - cy)
                     if key in self._tile_imgs:
@@ -264,18 +290,32 @@ class APRSMapWidget(ttk.Frame):
                 self.canvas.create_oval(qpx - rr, qpy - rr, qpx + rr, qpy + rr, outline="#2b3a4d", dash=(3, 3))
                 self.canvas.create_text(qpx + 4, qpy - rr + 8, text=f"{ring_km}km", fill="#566a82", font=("TkDefaultFont", 7), anchor="w")
 
-        # QTH Crosshair
+        # 3. Maidenhead QTH Grid Square Boundary
+        gb = grid_bounds(self.qth_grid)
+        if gb is not None:
+            g_lat0, g_lat1, g_lon0, g_lon1 = gb
+            gx0, gy1 = _latlon_to_world_px(g_lat0, g_lon0, self.zoom)
+            gx1, gy0 = _latlon_to_world_px(g_lat1, g_lon1, self.zoom)
+            rx0, ry0 = w / 2.0 + (gx0 - cx), h / 2.0 + (gy0 - cy)
+            rx1, ry1 = w / 2.0 + (gx1 - cx), h / 2.0 + (gy1 - cy)
+            if (rx1 - rx0) >= 6 and (ry1 - ry0) >= 6:
+                self.canvas.create_rectangle(rx0, ry0, rx1, ry1, outline=PALETTE["amber"], width=1, dash=(4, 2))
+                self.canvas.create_text(rx0 + 3, ry0 + 2, text=self.qth_grid, fill=PALETTE["amber"], font=("Monospace", 7), anchor="nw")
+
+        # 4. QTH Crosshair
         self.canvas.create_line(qpx - 7, qpy, qpx + 7, qpy, fill=PALETTE["amber"], width=2)
         self.canvas.create_line(qpx, qpy - 7, qpx, qpy + 7, fill=PALETTE["amber"], width=2)
         self.canvas.create_text(qpx + 8, qpy - 8, text="QTH", fill=PALETTE["amber"], font=("TkDefaultFont", 8, "bold"), anchor="w")
 
-        # 3. Heard APRS Station Pins
+        # 5. Heard APRS Station Pins
         for st in self.stations.values():
             sx, sy = _latlon_to_world_px(st["lat"], st["lon"], self.zoom)
             px, py = w / 2.0 + (sx - cx), h / 2.0 + (sy - cy)
             if -20 <= px <= w + 20 and -20 <= py <= h + 20:
                 self.canvas.create_oval(px - 5, py - 5, px + 5, py + 5, fill=PALETTE["sage"], outline="#ffffff", width=1)
                 self.canvas.create_text(px + 8, py, text=st["call"], fill="#f0f4f8", font=("Monospace", 8, "bold"), anchor="w")
+
+        # 6. Mandatory OpenStreetMap ODbL attribution when tiles enabled
         if self.use_tiles.get() and HAS_PIL:
             self.canvas.create_rectangle(w - 178, h - 16, w - 2, h - 2, fill="#0b0f14", outline="")
             self.canvas.create_text(w - 6, h - 9, text="© OpenStreetMap contributors", fill="#9aa8bc", font=("TkDefaultFont", 7), anchor="e")

@@ -1,3 +1,6 @@
+from common.profiles import get_fm_unscale
+from shack.hw_accel import create_accelerated_ort_session
+from shack.analog_dsp import AnalogDSPChain
 import os
 import threading
 import tkinter as tk
@@ -125,7 +128,7 @@ class LivePrefilterGUI:
         tier_bar.pack(fill="x", padx=8, pady=(4, 0))
         ttk.Label(tier_bar, text="Model Tier:").pack(side="left", padx=(0, 6))
         self.tier_combo = ttk.Combobox(
-            tier_bar, textvariable=self.tier_var, values=["light", "heavy"],
+            tier_bar, textvariable=self.tier_var, values=["analog", "light", "heavy"],
             state="readonly", width=10
         )
         self.tier_combo.pack(side="left")
@@ -272,9 +275,9 @@ class LivePrefilterGUI:
             else ["CPUExecutionProvider"]
         )
         try:
-            sess = ort.InferenceSession(model_path, providers=providers)
+            sess = create_accelerated_ort_session(model_path)[0]
         except Exception:
-            sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+            sess = create_accelerated_ort_session(model_path)[0]
         self.sessions[key] = sess
         self.session_tiers[key] = active_tier
         return sess
@@ -297,9 +300,10 @@ class LivePrefilterGUI:
         f_bins = sess.get_inputs()[0].shape[2]
         n_fft = (int(f_bins) - 1) * 2 if isinstance(f_bins, int) else 512
         hop = n_fft // 4
+        win_scale = float(np.sum(np.hanning(n_fft)))
         _, _, Z = sp_stft(wav.astype(np.float32), fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop)
-        x_ri = np.stack([Z.real, Z.imag], axis=0)[None, ...].astype(np.float32)
-        y_ri = sess.run(None, {"spec_ri": x_ri})[0][0]
+        x_ri = (np.stack([Z.real, Z.imag], axis=0)[None, ...] * win_scale).astype(np.float32)
+        y_ri = sess.run(None, {"spec_ri": x_ri})[0][0] / win_scale
         _, out = sp_istft(y_ri[0] + 1j * y_ri[1], fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop)
         if len(out) < len(wav):
             out = np.pad(out, (0, len(wav) - len(out)))
@@ -433,12 +437,19 @@ class LivePrefilterGUI:
         p_gate = 1.0 / (1.0 + np.exp(-gate_logit[0, 0, :n]))
 
         if profile.post_mode == "sstv_fm":
-            span = profile.freq_max - profile.freq_min
-            freqs = main_out[0, 0, :n] * span + profile.freq_min
+            out0_name = sess.get_outputs()[0].name
+            is_heavy_fm = (out0_name == "pred")
+            fm_scale, fm_offset = get_fm_unscale(profile.onnx_file, tier="heavy" if is_heavy_fm else "light")
+            freqs = main_out[0, 0, :n] * fm_scale + fm_offset
+            # Smooth squelch probability (~5.4 ms @ 12 kHz) to suppress brief dead-air blips
+            if len(p_gate) >= 65:
+                gate_open = np.convolve(p_gate, np.ones(65, dtype=np.float32) / 65.0, mode="same") > 0.5
+            else:
+                gate_open = p_gate > 0.5
             dphi = 2.0 * np.pi * freqs / float(profile.sr)
             phase = self.phase_acc + np.cumsum(dphi)
             self.phase_acc = float(phase[-1] % (2.0 * np.pi))
-            return (0.7 * np.sin(phase) * (p_gate > 0.5)).astype(np.float32)
+            return (0.7 * np.sin(phase) * gate_open).astype(np.float32)
 
         # afsk_fsk (soft-probability crossfade)
         p_mark = 1.0 / (1.0 + np.exp(-main_out[0, 0, :n]))

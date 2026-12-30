@@ -1,3 +1,5 @@
+from shack.hw_accel import create_accelerated_ort_session
+from shack.analog_dsp import AnalogModeDetector
 from common.profiles import resolve_model_path
 import os
 import time
@@ -7,19 +9,9 @@ from scipy.ndimage import zoom
 
 CLASSES = [
     "noise",
-    "vhf1200",
-    "hf300",
-    "sstv",
-    "wefax",
-    "rtty",
-    "cw",
-    "psk31",
-    "olivia",
-    "ssb_voice",
-    "mt63",
-    "ifk",
-    "mfsk16",
-    "winlink",
+    "ifk", "mfsk16", "psk31", "winlink", "ssb_voice", "olivia", "mt63",
+    "cw", "rtty", "hf300", "vhf1200", "pkt9600", "sstv", "wefax",
+    "ft8_js8", "ft4_ft2", "hell", "wspr", "msk144", "jt65", "q65", "freedv", "jtty",
 ]
 
 MODE_TO_PROFILE_KEY = {
@@ -42,6 +34,13 @@ MODE_TO_PROFILE_KEY = {
     "hell": "Hellschreiber",
     "wspr": "WSPR",
     "msk144": "MSK144",
+    "jt65": "JT65",
+    "q65": "Q65",
+    "freedv": "FreeDV",
+    "dmr": "DMR",
+    "p25": "P25",
+    "m17": "M17",
+    "jtty": "JTTY (31.25 baud 4-GFSK)",
 }
 
 
@@ -120,10 +119,15 @@ class AutoModeDetector:
         self.active_tier = active_tier
         self.is_heavy = (active_tier == "heavy")
         if os.path.exists(resolved_path):
-            self.sess = ort.InferenceSession(resolved_path, providers=["CPUExecutionProvider"])
+            self.sess = create_accelerated_ort_session(resolved_path)[0]
 
     def set_tier(self, tier: str = "light") -> str:
         """Hot-swap classifier between light (64x128) and heavy (128x128) with fallback."""
+        if str(tier).lower() == "analog":
+            self._analog_dsp = AnalogModeDetector(streak_needed=3)
+            self._use_analog = True
+            return "analog"
+        self._use_analog = False
         model_path, active_tier = resolve_model_path("mode_classifier_v1.onnx", tier=tier)
         if not os.path.exists(model_path):
             self.sess = None
@@ -137,15 +141,17 @@ class AutoModeDetector:
             else ["CPUExecutionProvider"]
         )
         try:
-            self.sess = ort.InferenceSession(model_path, providers=providers)
+            self.sess = create_accelerated_ort_session(model_path)[0]
         except Exception:
-            self.sess = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
+            self.sess = create_accelerated_ort_session(model_path)[0]
         self.onnx_path = model_path
         self.active_tier = active_tier
         self.is_heavy = (active_tier == "heavy")
         return active_tier
 
     def available(self) -> bool:
+        if getattr(self, "_use_analog", False):
+            return True
         return self.sess is not None
 
     def check_pkt9600_hf(
@@ -195,6 +201,12 @@ class AutoModeDetector:
         Pushes a 1D float32 audio chunk. If `sr >= 20000`, checks for 48 kHz G3RUH (>6 kHz)
         energy first; otherwise runs the 12 kHz spectrogram CNN with 3-hit hysteresis.
         """
+        if getattr(self, "_use_analog", False):
+            if not hasattr(self, "_analog_dsp"):
+                self._analog_dsp = AnalogModeDetector(streak_needed=3)
+            det = self._analog_dsp.update(chunk, sr=sr)
+            self.last_conf = self._analog_dsp.last_conf
+            return det
         if len(chunk) == 0:
             return None
 
@@ -248,3 +260,15 @@ class AutoModeDetector:
             self.streak = 0
             return label
         return None
+
+    def update(self, audio, sr: int = 12000):
+        if getattr(self, "_use_analog", False):
+            if not hasattr(self, "_analog_dsp"):
+                self._analog_dsp = AnalogModeDetector(streak_needed=3)
+            det = self._analog_dsp.update(audio, sr=sr)
+            self.last_conf = self._analog_dsp.last_conf
+            return det
+        res = self.push_and_check(audio, sr=sr)
+        if isinstance(res, tuple):
+            return res[0]
+        return res

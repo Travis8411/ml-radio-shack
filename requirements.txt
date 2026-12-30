@@ -5,8 +5,15 @@ onnxruntime>=1.18
 sounddevice>=0.4.6
 pillow>=10.0
 
+# Optional: GPU inference (swap onnxruntime for onnxruntime-gpu on CUDA hosts)
+# onnxruntime-gpu>=1.18
+
 # Optional: GPU/CPU model training (./train_all & ML Studio Trainer)
 # torch>=2.2
 
-# Optional: Standalone executable packaging (./build_app.sh)
+# Optional: Offline SSB Voice QSO Speech-to-Text logger
+# faster-whisper>=1.0
+# vosk>=0.3.45
+
+# Optional: Standalone executable packaging (./build_app.sh / build_app.bat)
 # pyinstaller>=6.0

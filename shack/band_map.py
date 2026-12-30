@@ -54,6 +54,28 @@ CALLING_FREQS: dict[str, dict[str, int]] = {
         "30m": 10_138_700, "20m": 14_095_600, "17m": 18_104_600, "15m": 21_094_600,
         "12m": 24_924_600, "10m": 28_124_600, "6m": 50_293_000, "2m": 144_489_000, "70cm": 432_300_000,
     },
+    "jt65": {
+        "160m": 1_838_000, "80m": 3_576_000, "40m": 7_076_000, "30m": 10_139_000,
+        "20m": 14_076_000, "17m": 18_102_000, "15m": 21_076_000, "12m": 24_917_000,
+        "10m": 28_076_000, "6m": 50_276_000, "2m": 144_120_000, "70cm": 432_065_000,
+    },
+    "q65": {
+        "6m": 50_275_000, "2m": 144_170_000, "70cm": 432_065_000, "10m": 28_078_000,
+    },
+    # Common US digital-voice simplex presets; verify local band plan & repeater pairs.
+    "dmr": {
+        "6m": 51_500_000, "2m": 145_790_000, "70cm": 441_000_000,
+    },
+    "p25": {
+        "6m": 52_540_000, "2m": 146_580_000, "70cm": 446_075_000,
+    },
+    "m17": {
+        "6m": 52_550_000, "2m": 145_687_500, "70cm": 433_475_000,
+    },
+    "freedv": {
+        "80m": 3_803_000, "40m": 7_197_000, "20m": 14_236_000, "17m": 18_136_000,
+        "15m": 21_313_000, "12m": 24_950_000, "10m": 28_330_000, "6m": 50_135_000, "2m": 144_215_000,
+    },
     "msk144": {
         "10m": 28_145_000, "6m": 50_260_000, "2m": 144_150_000, "70cm": 432_150_000,
     },
@@ -140,6 +162,12 @@ DEFAULT_BAND_FOR_MODE = {
     "vhf1200": "2m",
     "pkt9600": "70cm",
     "msk144": "6m",
+    "q65": "6m",
+    "freedv": "20m",
+    "dmr": "70cm",
+    "p25": "2m",
+    "m17": "70cm",
+    "jt65": "20m",
     "fm_voice": "2m",
     "hf300": "30m",
     "wefax": "20m",
@@ -148,6 +176,18 @@ DEFAULT_BAND_FOR_MODE = {
 
 def resolve_calling_key(family: str, variant: str = "") -> str:
     v = (variant or "").upper()
+    if "JT65" in v or family == "jt65":
+        return "jt65"
+    if "Q65" in v or family == "q65":
+        return "q65"
+    if "FREEDV" in v or "RADE" in v or family == "freedv":
+        return "freedv"
+    if "DMR" in v or family == "dmr":
+        return "dmr"
+    if "P25" in v or family == "p25":
+        return "p25"
+    if "M17" in v or family == "m17":
+        return "m17"
     if "FT2" in v:
         return "ft2"
     if "FT4" in v:
@@ -192,7 +232,7 @@ def recommended_rig_mode(freq_hz: float, family: str, variant: str = "") -> str:
     v = (variant or "").upper()
     if key == "cw":
         return "CW"
-    if key in ("fm_voice", "vhf1200", "pkt9600") or ("VARA FM" in v):
+    if key in ("fm_voice", "vhf1200", "pkt9600", "dmr", "p25", "m17") or ("VARA FM" in v):
         return "FM"
     if key == "am_voice":
         return "AM"

@@ -1,12 +1,19 @@
+from shack.hw_accel import create_accelerated_ort_session, get_runtime_hw_config, submit_bg
 import os
 import re
 import time
 import numpy as np
 import onnxruntime as ort
 from scipy.signal import hilbert
+from modes.dv_digital_mode import DV_MODE_SPECS, make_dmr_signal, make_p25_signal, make_m17_signal
+from modes.jt_q65_freedv_mode import FREEDV_CODECS, Q65_SUBMODES, JT65_SUBMODES, make_jt65_signal, make_q65_signal, make_freedv_signal
 from modes.wspr_msk_mode import make_wspr_signal, make_msk144_signal
 from modes.ft_js8_mode import make_ft8_js8_signal, make_ft4_ft2_signal
 from modes.hell_mode import encode_hell_text, parse_hell_variant
+from shack.chat_modems import create_chat_decoder, encode_ifk_text, encode_mfsk_text, encode_olivia_text, encode_mt63_text
+from shack.jtty import JTTYDecoder, JTTY_VARIANTS, encode_jtty_text
+from shack.parallel_weak_sig import ParallelWeakSigBank, FT_PARALLEL_SPECS
+from shack.weak_sig import run_jt9_decode, run_wsprd_decode, parse_q65_submode
 from shack.sstv_engine import SSTV_VARIANT_LABELS, SSTVAutoDecoder, encode_sstv_mode_test_card
 
 CALLSIGN_RE = re.compile(r"\b([A-Z0-9]{1,2}[0-9][A-Z]{1,3})\b")
@@ -14,6 +21,7 @@ GRID_RE = re.compile(r"\b([A-R]{2}[0-9]{2}(?:[A-X]{2})?)\b", re.IGNORECASE)
 
 # Complete Mode-Family & Variant Registry
 MODE_VARIANTS = {
+    "jtty": list(JTTY_VARIANTS.keys()),
     "winlink": [
         "VARA HF 2300 Hz (Standard)",
         "VARA HF 500 Hz (Narrow)",
@@ -109,6 +117,34 @@ MODE_VARIANTS = {
         "MFSK32 (Fast)",
         "MFSK64 (Bulletin)",
     ],
+    "js8": [
+        "JS8 Normal (15s)",
+        "JS8 Fast (10s)",
+        "JS8 Turbo (6s)",
+        "JS8 Slow (30s)",
+        "JS8 Ultra (4s)",
+    ],
+    "ft_group": [
+        "FT8 (15s 8-GFSK)",
+        "FT4 (7.5s 4-GFSK)",
+        "FT2 (3.8s 4-GFSK)",
+    ],
+    "jt65": list(JT65_SUBMODES.keys()),
+    "q65": list(Q65_SUBMODES.keys()),
+    "freedv": list(FREEDV_CODECS.keys()),
+    "dmr": [
+        "DMR Tier II (TDMA 2-Slot / 12.5 kHz)",
+        "DMR Tier I (Direct Simplex / 12.5 kHz)",
+    ],
+    "p25": [
+        "P25 Phase 1 (C4FM FDMA / 12.5 kHz)",
+        "P25 Simplex (NAC 293)",
+    ],
+    "m17": [
+        "M17 Stream Voice (3200 bps / 9 kHz)",
+        "M17 Voice+Data (1600 bps / 9 kHz)",
+        "M17 Packet Mode",
+    ],
     "ft8_js8": [
         "FT8 (15s 8-GFSK)",
         "JS8 Normal (15s)",
@@ -164,45 +200,59 @@ def variant_to_packet_family(variant: str) -> str:
     return "vhf1200"
 
 
-def profile_family(profile_name: str) -> str:
-    k = profile_name.lower()
-    if "ft4" in k or "ft2" in k:
-        return "ft4_ft2"
-    if "ft8" in k or "js8" in k:
-        return "ft8_js8"
+def profile_family(name: str) -> str:
+    k = (name or "").strip().lower()
+    if "jtty" in k:
+        return "jtty"
+    if "winlink" in k or "vara" in k or "ardop" in k:
+        return "winlink"
+    if "dmr" in k:
+        return "dmr"
+    if "p25" in k:
+        return "p25"
+    if "m17" in k:
+        return "m17"
+    if "sstv" in k or "vis " in k or any(w in k for w in ("martin", "scottie", "robot ", "wraase", "pasokon", "pd 50", "pd 90", "pd 120", "pd 160", "pd 180", "pd 240", "pd 290")):
+        return "sstv"
+    if "wefax" in k or "ioc576" in k or "ioc288" in k or "lpm" in k:
+        return "wefax"
+    if "freedv" in k or "rade " in k or "fdmdv" in k or "lpcnet" in k or any(w in k for w in ("700e", "700d", "700c", "800xa", "2020", "2400a", "2400b", "1600 (1.1")):
+        return "freedv"
+    if "9600" in k or "g3ruh" in k or "il2p" in k:
+        return "pkt9600"
+    if ("300" in k and any(w in k for w in ("hf", "packet", "aprs", "bell 103"))) or "hf300" in k:
+        return "hf300"
+    if any(w in k for w in ("vhf1200", "bell-202", "bell 202", "fx.25", "aprs", "ax.25", "packet", "1200")):
+        return "vhf1200"
+    if "rtty" in k or "45.45" in k or "170 hz" in k or "850 hz" in k or "50 baud" in k or "75 baud" in k:
+        return "rtty"
+    if "psk" in k or "bpsk" in k or "qpsk" in k:
+        return "psk31"
+    if "olivia" in k or "contestia" in k:
+        return "olivia"
+    if "mt63" in k:
+        return "mt63"
+    if "ifk" in k or "domino" in k or "thor" in k or "fsq" in k:
+        return "ifk"
+    if "mfsk" in k:
+        return "mfsk16"
     if "hell" in k:
         return "hell"
+    if "ft8" in k:
+        return "ft8_js8"
+    if "js8" in k:
+        return "js8"
+    if "ft4" in k or "ft2" in k:
+        return "ft4_ft2"
     if "wspr" in k:
         return "wspr"
     if "msk144" in k or "msk" in k:
         return "msk144"
-    if "winlink" in k:
-        return "winlink"
-    if "9600" in k:
-        return "pkt9600"
-    if "300" in k:
-        return "hf300"
-    if "1200" in k or "packet" in k:
-        return "vhf1200"
-    if "sstv" in k:
-        return "sstv"
-    if "wefax" in k:
-        return "wefax"
-    if "cw" in k:
-        return "cw"
-    if "rtty" in k:
-        return "rtty"
-    if "psk" in k:
-        return "psk31"
-    if "olivia" in k:
-        return "olivia"
-    if "mt63" in k:
-        return "mt63"
-    if "domino" in k or "thor" in k or "ifk" in k:
-        return "ifk"
-    if "mfsk" in k:
-        return "mfsk16"
-    if "ssb" in k or "voice" in k:
+    if "jt65" in k:
+        return "jt65"
+    if "q65" in k:
+        return "q65"
+    if any(w in k for w in ("ssb", "voice", "usb ", "lsb ", "essb", "fm narrow", "fm wide", "am voice")):
         return "ssb_voice"
     return "cw"
 
@@ -260,21 +310,22 @@ VARICODE_TO_CHAR = {
 CHAR_TO_VARICODE = {v: k for k, v in VARICODE_TO_CHAR.items()}
 
 
-def create_ort_session(model_path: str, active_tier: str = "light") -> ort.InferenceSession:
-    """Optimized, warning-free ONNX Runtime session builder."""
-    opts = ort.SessionOptions()
-    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    cpu_cnt = os.cpu_count() or 4
-    opts.intra_op_num_threads = max(1, min(4, cpu_cnt // 2))
-    opts.inter_op_num_threads = 1
-    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+def _find_ext_bin(name: str) -> str | None:
+    import glob, shutil
+    hit = shutil.which(name)
+    if hit:
+        return hit
+    if os.name == "nt":
+        for pat in (rf"C:\WSJT\wsjtx\bin\{name}.exe", rf"C:\Program Files\WSJT\wsjtx\bin\{name}.exe"):
+            hits = glob.glob(pat)
+            if hits:
+                return hits[0]
+    return None
 
-    avail = ort.get_available_providers()
-    providers = []
-    if active_tier == "heavy" and "CUDAExecutionProvider" in avail:
-        providers.append("CUDAExecutionProvider")
-    providers.append("CPUExecutionProvider")
-    return ort.InferenceSession(model_path, sess_options=opts, providers=providers)
+
+def create_ort_session(model_path: str, active_tier: str = "light") -> ort.InferenceSession:
+    sess, _ep = create_accelerated_ort_session(model_path)
+    return sess
 
 
 def _goertzel_mag(x: np.ndarray, sr: int, freq_hz: float) -> float:
@@ -307,14 +358,19 @@ def parse_psk_variant(variant: str) -> tuple[float, bool]:
     return baud, is_qpsk
 
 
+def _parse_cw_wpm(variant: str) -> float:
+    nums = re.findall(r'(\d+)', variant or '')
+    return float(nums[0]) if nums else 20.0
+
+
 class CWDecoder:
-    def __init__(self, sr: int = 12000, freq_hz: float = 700.0):
+    def __init__(self, sr: int = 12000, freq_hz: float = 700.0, wpm: float = 20.0):
         self.sr = sr
         self.freq_hz = freq_hz
-        self.step = max(32, int(sr * 0.008))
-        self.dot_ms = 60.0
-        self.noise_floor = 0.01
-        self.sig_peak = 0.08
+        self.step = max(24, int(sr * 0.004))
+        self.dot_ms = float(np.clip(1200.0 / max(8.0, float(wpm)), 28.0, 140.0))
+        self.noise_floor = 0.008
+        self.sig_peak = 0.06
         self.key_down = False
         self.state_ms = 0.0
         self.cur_sym = ""
@@ -330,32 +386,36 @@ class CWDecoder:
         for i in range(0, len(audio) - self.step + 1, self.step):
             mag = _goertzel_mag(audio[i:i + self.step], self.sr, self.freq_hz)
             if mag > self.sig_peak:
-                self.sig_peak = 0.7 * self.sig_peak + 0.3 * mag
+                self.sig_peak = 0.65 * self.sig_peak + 0.35 * mag
             else:
-                self.sig_peak = 0.992 * self.sig_peak + 0.008 * mag
-            self.noise_floor = min(self.sig_peak * 0.6, 0.97 * self.noise_floor + 0.03 * mag)
-            thresh = max(0.015, self.noise_floor + 0.42 * (self.sig_peak - self.noise_floor))
+                self.sig_peak = 0.996 * self.sig_peak + 0.004 * mag
+            if mag < self.sig_peak * 0.55:
+                self.noise_floor = 0.95 * self.noise_floor + 0.05 * mag
+            else:
+                self.noise_floor = min(self.sig_peak * 0.55, 0.99 * self.noise_floor + 0.01 * mag)
+            thresh = max(0.012, self.noise_floor + 0.50 * (self.sig_peak - self.noise_floor))
             is_on = mag > thresh
 
             if is_on == self.key_down:
                 self.state_ms += block_ms
-                if not self.key_down and self.cur_sym and self.state_ms >= 2.6 * self.dot_ms:
+                if not self.key_down and self.cur_sym and self.state_ms >= 2.3 * self.dot_ms:
                     ch = MORSE_TO_CHAR.get(self.cur_sym, "")
                     if ch:
                         out.append(ch)
                         self._last_emitted = ch
                     self.cur_sym = ""
-                if not self.key_down and self.state_ms >= 6.0 * self.dot_ms and self._last_emitted != " ":
+                if not self.key_down and self.state_ms >= 5.5 * self.dot_ms and self._last_emitted != " ":
                     out.append(" ")
                     self._last_emitted = " "
             else:
-                if self.key_down and self.state_ms >= 18.0:
-                    if self.state_ms < 2.0 * self.dot_ms:
+                min_elem = max(12.0, 0.38 * self.dot_ms)
+                if self.key_down and self.state_ms >= min_elem:
+                    if self.state_ms < 2.1 * self.dot_ms:
                         self.cur_sym += "."
-                        self.dot_ms = float(np.clip(0.85 * self.dot_ms + 0.15 * self.state_ms, 28.0, 140.0))
+                        self.dot_ms = float(np.clip(0.82 * self.dot_ms + 0.18 * self.state_ms, 28.0, 140.0))
                     else:
                         self.cur_sym += "-"
-                        self.dot_ms = float(np.clip(0.85 * self.dot_ms + 0.15 * (self.state_ms / 3.0), 28.0, 140.0))
+                        self.dot_ms = float(np.clip(0.82 * self.dot_ms + 0.18 * (self.state_ms / 3.0), 28.0, 140.0))
                 self.key_down = is_on
                 self.state_ms = block_ms
         return "".join(out)
@@ -364,92 +424,235 @@ class CWDecoder:
 class RTTYDecoder:
     def __init__(self, sr: int = 12000, center_hz: float = 2210.0, shift_hz: float = 170.0, baud: float = 45.45, reverse: bool = False, usos: bool = True):
         self.sr = sr
+        self.baud = float(baud)
         self.mark_hz = center_hz - shift_hz / 2.0
         self.space_hz = center_hz + shift_hz / 2.0
         if reverse:
             self.mark_hz, self.space_hz = self.space_hz, self.mark_hz
-        self.spb = max(16, int(round(sr / baud)))
+        self.spb_f = float(sr) / max(1.0, self.baud)
+        self.spb = max(16, int(round(self.spb_f)))
         self.usos = usos
         self.figs = False
         self.buf = np.zeros(0, dtype=np.float32)
-        self.state = "IDLE"
-        self.bit_idx = 0
-        self.byte_val = 0
+        self.prev_mark = False
+        self.noise_est = 0.005
         self.last_mark = 0.0
         self.last_space = 0.0
 
+    def _tone_mags(self, seg: np.ndarray) -> tuple[float, float]:
+        if len(seg) < 4:
+            return 0.0, 0.0
+        w = np.hanning(len(seg)).astype(np.float32)
+        sw = seg * w
+        return _goertzel_mag(sw, self.sr, self.mark_hz), _goertzel_mag(sw, self.sr, self.space_hz)
+
     def feed(self, audio: np.ndarray) -> str:
+        if len(audio) == 0:
+            return ""
         self.buf = np.concatenate([self.buf, audio.astype(np.float32)])
         out = []
-        half = max(8, self.spb // 2)
-        pos = 0
-        while pos + self.spb <= len(self.buf):
-            seg = self.buf[pos:pos + half]
-            m_mag = _goertzel_mag(seg, self.sr, self.mark_hz)
-            s_mag = _goertzel_mag(seg, self.sr, self.space_hz)
-            self.last_mark, self.last_space = m_mag, s_mag
-            is_mark = m_mag >= s_mag
+        spb_f = self.spb_f
+        step = max(4, int(round(spb_f / 16.0)))
+        edge_win = max(8, int(round(spb_f * 0.45)))
+        mid_off = int(round(spb_f * 0.25))
+        mid_len = max(8, int(round(spb_f * 0.50)))
+        need_frame = int(np.ceil(7.2 * spb_f)) + mid_len
 
-            if self.state == "IDLE":
-                if not is_mark and (m_mag + s_mag) > 0.025:
-                    self.state = "BITS"
-                    self.bit_idx = 0
-                    self.byte_val = 0
-                    pos += self.spb
+        pos = 0
+        while pos + need_frame <= len(self.buf):
+            m0, s0 = self._tone_mags(self.buf[pos:pos + edge_win])
+            tot = m0 + s0
+            self.last_mark, self.last_space = m0, s0
+            # Track slow noise floor so decoding works at any mic/speaker volume
+            if tot < self.noise_est * 3.0 or tot < 0.02:
+                self.noise_est = 0.96 * self.noise_est + 0.04 * tot
+            thresh = max(0.003, self.noise_est * 1.8)
+
+            if tot < thresh:
+                self.prev_mark = False
+                pos += step
+                continue
+
+            if m0 >= s0:
+                self.prev_mark = True
+                pos += step
+                continue
+
+            # Space detected — require prior Mark idle (genuine UART falling edge)
+            if not self.prev_mark:
+                pos += step
+                continue
+
+            # Verify center of Start bit is genuinely Space (rejects clicks/reverb)
+            ms_s, ss_s = self._tone_mags(self.buf[pos + mid_off:pos + mid_off + mid_len])
+            if ss_s <= ms_s * 1.05:
+                pos += step
+                continue
+
+            # Sample middle 50% of all 5 data bits (maximally immune to room reverb edges)
+            byte_val = 0
+            for b_i in range(5):
+                b_pos = pos + int(round((1.0 + b_i) * spb_f)) + mid_off
+                mb, sb = self._tone_mags(self.buf[b_pos:b_pos + mid_len])
+                if mb >= sb:
+                    byte_val |= (1 << b_i)
+
+            # Verify Stop bit is Mark before committing character
+            st_pos = pos + int(round(6.0 * spb_f)) + mid_off
+            mst, sst = self._tone_mags(self.buf[st_pos:st_pos + mid_len])
+            if mst >= sst * 0.75:
+                if byte_val == 0b11111:
+                    self.figs = False
+                elif byte_val == 0b11011:
+                    self.figs = True
                 else:
-                    pos += max(8, self.spb // 4)
-            elif self.state == "BITS":
-                if is_mark:
-                    self.byte_val |= (1 << self.bit_idx)
-                self.bit_idx += 1
-                pos += self.spb
-                if self.bit_idx == 5:
-                    if self.byte_val == 0b11111:
+                    if self.usos and byte_val == 0b00100:
                         self.figs = False
-                    elif self.byte_val == 0b11011:
-                        self.figs = True
-                    else:
-                        if self.usos and self.byte_val == 0b00100:
-                            self.figs = False
-                        tbl = BAUDOT_FIGS if self.figs else BAUDOT_LTRS
-                        ch = tbl.get(self.byte_val, "")
-                        if ch:
-                            out.append(ch)
-                    self.state = "STOP"
+                    tbl = BAUDOT_FIGS if self.figs else BAUDOT_LTRS
+                    ch = tbl.get(byte_val, "")
+                    if ch:
+                        out.append(ch)
+                self.prev_mark = True
+                pos += int(round(6.75 * spb_f))
             else:
-                self.state = "IDLE"
-                pos += self.spb
-        self.buf = self.buf[pos:]
+                self.prev_mark = False
+                pos += step
+
+        if pos > 0:
+            self.buf = self.buf[pos:]
+        elif len(self.buf) > need_frame * 2:
+            self.buf = self.buf[-need_frame:]
         return "".join(out)
 
 
 class PSK31Decoder:
-    def __init__(self, sr: int = 12000, center_hz: float = 1500.0, baud: float = 31.25):
+    def __init__(self, sr: int = 12000, center_hz: float = 1500.0, baud: float = 31.25, is_qpsk: bool = False):
         self.sr = sr
-        self.center_hz = center_hz
-        self.spb = max(16, int(round(sr / baud)))
+        self.center_hz = float(center_hz)
+        self.baud = float(baud)
+        self.is_qpsk = bool(is_qpsk)
+        self.spb_f = float(sr) / max(1.0, self.baud)
+        self.spb = max(16, int(round(self.spb_f)))
         self.phase_acc = 0.0
+        self.freq_off_hz = 0.0
         self.prev_sym = 1.0 + 0.0j
-        self.buf = np.zeros(0, dtype=np.float32)
+        self.bb_buf = np.zeros(0, dtype=np.complex64)
+        self.sample_pos = 0.0
+        self.noise_est = 0.002
         self.bits = ""
+        self._idle_syms = 32
+        self._mf_len = max(8, int(round(self.spb_f * 0.65)))
+        self._win = np.hanning(self._mf_len).astype(np.float32)
+        self._win /= float(np.sum(self._win) + 1e-12)
+
+    def _coarse_acquire(self, audio: np.ndarray):
+        """Acquire carrier offset (+/- 40 Hz) immune to BPSK/QPSK suppressed-carrier sidebands."""
+        n = len(audio)
+        if n < 256:
+            return
+        t = np.arange(n, dtype=np.float64) / float(self.sr)
+        # Mix to nominal baseband and box-filter to isolate passband around center_hz
+        bb = audio.astype(np.float64) * np.exp(-2j * np.pi * self.center_hz * t)
+        decim = max(1, int(self.sr // max(400, int(self.baud * 8))))
+        n_dec = (n // decim) * decim
+        if n_dec < decim * 16:
+            return
+        bb_d = bb[:n_dec].reshape(-1, decim).mean(axis=1)
+        sr_d = float(self.sr) / float(decim)
+        nd = len(bb_d)
+        nfft = 1 << int(np.ceil(np.log2(max(1024, nd * 8))))
+        win = np.hanning(nd)
+        freqs = np.fft.fftfreq(nfft, 1.0 / sr_d)
+
+        if self.is_qpsk:
+            # During QPSK idle preamble (+pi/2 per symbol), dominant spectral peak sits at df + baud/4
+            mag = np.abs(np.fft.fft(bb_d * win, n=nfft))
+            target_c = self.baud * 0.25
+            msk = (freqs >= target_c - 42.0) & (freqs <= target_c + 42.0)
+            idxs = np.flatnonzero(msk)
+            if len(idxs) >= 5:
+                sub = mag[idxs]
+                bi = int(np.argmax(sub))
+                if float(sub[bi]) > float(np.median(sub) + 1e-9) * 4.0:
+                    self.freq_off_hz = float(np.clip(freqs[idxs[bi]] - target_c, -40.0, 40.0))
+                    self._idle_syms = 0
+        else:
+            # Squaring complex BPSK baseband collapses +/-baud/2 sidebands into a single spike at 2*df
+            mag2 = np.abs(np.fft.fft((bb_d * bb_d) * win, n=nfft))
+            msk = np.abs(freqs) <= 84.0
+            idxs = np.flatnonzero(msk)
+            if len(idxs) >= 5:
+                sub = mag2[idxs]
+                bi = int(np.argmax(sub))
+                if float(sub[bi]) > float(np.median(sub) + 1e-9) * 4.5:
+                    self.freq_off_hz = float(np.clip(0.5 * freqs[idxs[bi]], -40.0, 40.0))
+                    self._idle_syms = 0
 
     def feed(self, audio: np.ndarray) -> str:
-        self.buf = np.concatenate([self.buf, audio.astype(np.float32)])
+        if len(audio) == 0:
+            return ""
+        n = len(audio)
+        if self._idle_syms >= 8 and n >= 256:
+            self._coarse_acquire(audio)
+        idx = np.arange(n, dtype=np.float64)
+        f_mix = self.center_hz + self.freq_off_hz
+        w = 2.0 * np.pi * f_mix / float(self.sr)
+        osc = np.exp(-1j * (self.phase_acc + w * idx))
+        self.phase_acc = float((self.phase_acc + w * n) % (2.0 * np.pi))
+        bb = (audio.astype(np.float64) * osc).astype(np.complex64)
+        self.bb_buf = np.concatenate([self.bb_buf, bb])
+
         out = []
-        pos = 0
-        w = 2.0 * np.pi * self.center_hz / float(self.sr)
-        while pos + self.spb <= len(self.buf):
-            seg = self.buf[pos:pos + self.spb]
-            idx = np.arange(self.spb, dtype=np.float64)
-            osc = np.exp(-1j * (self.phase_acc + w * idx))
-            self.phase_acc = (self.phase_acc + w * self.spb) % (2.0 * np.pi)
-            sym = complex(np.mean(seg * osc))
-            pos += self.spb
-            if abs(sym) < 0.008:
+        half = self._mf_len // 2
+        spb_f = self.spb_f
+        step_el = max(2, int(round(spb_f * 0.25)))
+
+        def _mf_at(center_i: int) -> complex:
+            s0 = center_i - half
+            seg = self.bb_buf[s0:s0 + self._mf_len]
+            return complex(np.dot(seg, self._win))
+
+        if self.sample_pos < float(half + step_el):
+            self.sample_pos = float(half + step_el)
+
+        limit = float(len(self.bb_buf) - half - step_el - 1)
+        while self.sample_pos <= limit:
+            ci = int(round(self.sample_pos))
+            sym = _mf_at(ci)
+            mag = abs(sym)
+
+            if mag < self.noise_est * 3.0 or mag < 0.01:
+                self.noise_est = 0.97 * self.noise_est + 0.03 * mag
+            thresh = max(0.0025, self.noise_est * 2.2)
+
+            if mag < thresh:
+                self.sample_pos += spb_f
+                self._idle_syms = min(64, self._idle_syms + 1)
+                if self._idle_syms >= 16:
+                    self.freq_off_hz *= 0.95
                 continue
-            metric = np.real(sym * np.conj(self.prev_sym))
+
+            e_mag = abs(_mf_at(ci - step_el))
+            l_mag = abs(_mf_at(ci + step_el))
+            err_t = (l_mag - e_mag) / (l_mag + e_mag + 1e-6)
+            self.sample_pos += spb_f + float(np.clip(err_t, -0.5, 0.5)) * (spb_f * 0.14)
+
+            diff = sym * np.conj(self.prev_sym)
             self.prev_sym = sym
-            self.bits += "1" if metric >= 0.0 else "0"
+            if abs(diff) > 1e-9:
+                self._idle_syms = 0
+                if self.is_qpsk:
+                    ang_err = 0.25 * float(np.angle(diff ** 4))
+                else:
+                    ang_err = 0.5 * float(np.angle(diff * diff))
+                df_step = (ang_err / (2.0 * np.pi)) * self.baud
+                self.freq_off_hz = float(np.clip(self.freq_off_hz + 0.08 * df_step, -45.0, 45.0))
+
+            if self.is_qpsk:
+                bit = "1" if abs(float(np.angle(diff))) < (np.pi * 0.25) else "0"
+            else:
+                bit = "1" if np.real(diff) >= 0.0 else "0"
+            self.bits += bit
             if len(self.bits) > 40:
                 self.bits = self.bits[-20:]
             if self.bits.endswith("00"):
@@ -459,16 +662,22 @@ class PSK31Decoder:
                     if ch:
                         out.append(ch)
                 self.bits = ""
-        self.buf = self.buf[pos:]
+
+        drop = max(0, int(self.sample_pos) - half - step_el - 4)
+        if drop > 0:
+            self.bb_buf = self.bb_buf[drop:]
+            self.sample_pos -= float(drop)
         return "".join(out)
 
 
 class PacketAFSKDecoder:
-    def __init__(self, sr: int = 12000, baud: float = 1200.0, mark_hz: float = 1200.0, space_hz: float = 2200.0):
+    def __init__(self, sr: int = 12000, baud: float = 1200.0, mark_hz: float = 1200.0, space_hz: float = 2200.0, g3ruh: bool = False):
         self.sr = sr
         self.spb = max(4, int(round(sr / baud)))
         self.mark_hz = mark_hz
         self.space_hz = space_hz
+        self.g3ruh = bool(g3ruh or baud >= 4800.0)
+        self.descr_reg = 0
         self.buf = np.zeros(0, dtype=np.float32)
         self.last_tone = 1
         self.ones = 0
@@ -511,9 +720,14 @@ class PacketAFSKDecoder:
         while pos + self.spb <= len(self.buf):
             seg = self.buf[pos:pos + self.spb]
             pos += self.spb
-            m = _goertzel_mag(seg, self.sr, self.mark_hz)
-            s = _goertzel_mag(seg, self.sr, self.space_hz)
-            tone = 1 if m >= s else 0
+            if self.g3ruh:
+                rx_b = 1 if float(np.mean(seg)) >= 0.0 else 0
+                tone = rx_b ^ ((self.descr_reg >> 11) & 1) ^ ((self.descr_reg >> 16) & 1)
+                self.descr_reg = ((self.descr_reg << 1) | rx_b) & 0x1FFFF
+            else:
+                m = _goertzel_mag(seg, self.sr, self.mark_hz)
+                s = _goertzel_mag(seg, self.sr, self.space_hz)
+                tone = 1 if m >= s else 0
             bit = 1 if tone == self.last_tone else 0
             self.last_tone = tone
             if bit == 1:
@@ -559,7 +773,7 @@ class ImageLineDecoder:
             return np.zeros(self.width, dtype=np.uint8), False, 0.0
         analytic = hilbert(audio.astype(np.float64))
         inst_freq = np.diff(np.unwrap(np.angle(analytic))) * (self.sr / (2.0 * np.pi))
-        has_sync = bool(np.mean(inst_freq < 1280.0) > 0.08)
+        has_sync = bool((np.mean(inst_freq < 1280.0) > 0.08) or (np.mean((inst_freq >= 1400.0) & (inst_freq <= 2400.0)) > 0.55))
         mean_hz = float(np.median(inst_freq))
         lum = np.clip((inst_freq - 1500.0) / 800.0, 0.0, 1.0)
         idx = np.linspace(0, len(lum) - 1, self.width).astype(np.int32)
@@ -621,38 +835,88 @@ class PacketSubmodeDetector:
 
 
 class HellTapeDecoder:
-    """Real-time Hellschreiber scrolling paper-tape column demodulator (7px doubled to 14px)."""
+    """Real-time Hellschreiber scrolling paper-tape column demodulator.
 
-    def __init__(self, sr: int = 12000, center_hz: float = 1000.0, variant: str = "Feld-Hell (122.5 baud OOK)"):
-        self.sr = sr
-        self.center_hz = center_hz
+    Uses fractional sample-per-pixel timing (avoids 12000/122.5 rounding drift),
+    bottom->top to top->bottom row reversal matching modes/hell_mode.py,
+    and optional dual-row display (Fldigi-style) with auto column-phase sync.
+    """
+
+    def __init__(
+        self,
+        sr: int = 12000,
+        center_hz: float = 1000.0,
+        variant: str = "Feld-Hell (122.5 baud OOK)",
+        dual_row: bool = True,
+        row_phase: int = 0,
+    ):
+        self.sr = int(sr)
+        self.center_hz = float(center_hz)
         self.baud, self.is_fsk, self.shift_hz = parse_hell_variant(variant)
-        self.spp = max(8, int(round(sr / self.baud)))
+        self.spp_f = float(self.sr) / float(self.baud)
+        self.dual_row = bool(dual_row)
+        self.row_phase = int(row_phase) % 7
         self.buf = np.zeros(0, dtype=np.float32)
+        self.pos_f = 0.0
         self.pix_q: list[float] = []
-        self.peak = 0.06
+        self.peak = 0.08
+        self.noise_floor = 0.005
+        self._in_signal = False
+        self._silence_run = 0
 
     def feed(self, audio: np.ndarray) -> list[np.ndarray]:
+        if len(audio) == 0:
+            return []
         self.buf = np.concatenate([self.buf, audio.astype(np.float32)])
         cols = []
-        pos = 0
-        while pos + self.spp <= len(self.buf):
-            seg = self.buf[pos:pos + self.spp]
-            pos += self.spp
+        spp_i = max(8, int(round(self.spp_f)))
+        while int(self.pos_f) + spp_i <= len(self.buf):
+            start = int(round(self.pos_f))
+            end = start + spp_i
+            if end > len(self.buf):
+                break
+            seg = self.buf[start:end]
+            self.pos_f += self.spp_f
+
             if self.is_fsk:
                 m = _goertzel_mag(seg, self.sr, self.center_hz + self.shift_hz * 0.5)
                 s = _goertzel_mag(seg, self.sr, self.center_hz - self.shift_hz * 0.5)
                 val = max(0.0, m - s)
             else:
                 val = _goertzel_mag(seg, self.sr, self.center_hz)
-            self.peak = max(0.02, 0.985 * self.peak + 0.015 * max(val, self.peak * 0.5))
-            self.pix_q.append(float(np.clip(val / (self.peak + 1e-6), 0.0, 1.0)))
+
+            # Adaptive noise floor & peak tracking
+            if val < self.peak * 0.25:
+                self.noise_floor = 0.98 * self.noise_floor + 0.02 * val
+            self.peak = max(0.03, 0.98 * self.peak + 0.02 * max(val, self.peak * 0.4))
+
+            norm = float(np.clip((val - self.noise_floor) / max(self.peak - self.noise_floor, 1e-5), 0.0, 1.0))
+
+            # Frame-sync reset on leading edge after prolonged silence so glyphs don't wrap vertically
+            if norm > 0.35:
+                if not self._in_signal and self._silence_run >= 14:
+                    self.pix_q.clear()
+                self._in_signal = True
+                self._silence_run = 0
+            else:
+                self._silence_run += 1
+                if self._silence_run >= 21:
+                    self._in_signal = False
+
+            self.pix_q.append(norm)
             if len(self.pix_q) >= 7:
-                # Reverse bottom->top into top->bottom image coordinates, stacked 2x (Fldigi dual-row tape)
-                c7 = (np.array(self.pix_q[:7][::-1]) * 255.0).astype(np.uint8)
+                # Reverse bottom->top (bit 0..6) into top->bottom image coordinates
+                raw7 = np.array(self.pix_q[:7], dtype=np.float32)
                 self.pix_q = self.pix_q[7:]
-                cols.append(np.concatenate([c7, c7]))
-        self.buf = self.buf[pos:]
+                if self.row_phase:
+                    raw7 = np.roll(raw7, self.row_phase)
+                c7 = (raw7[::-1] * 255.0).astype(np.uint8)
+                cols.append(np.concatenate([c7, c7]) if self.dual_row else np.concatenate([c7, np.zeros(7, dtype=np.uint8)]))
+
+        drop = max(0, int(self.pos_f))
+        if drop > 0:
+            self.buf = self.buf[drop:]
+            self.pos_f -= float(drop)
         return cols
 
 
@@ -669,6 +933,7 @@ class FTCycleDecoder:
         self.cycle_sec = self._cycle_for(variant)
         self._cur_slot = -1
         self._buf: list[np.ndarray] = []
+        self._pending_FTCycleDecoder = None
 
     @staticmethod
     def _cycle_for(variant: str) -> float:
@@ -677,6 +942,8 @@ class FTCycleDecoder:
             return 3.8
         if "FT4" in v:
             return 7.5
+        if "ULTRA" in v:
+            return 4.0
         if "TURBO" in v:
             return 6.0
         if "FAST" in v:
@@ -693,23 +960,48 @@ class FTCycleDecoder:
         self._cur_slot = -1
 
     def feed(self, audio: np.ndarray) -> list[dict]:
+        ready = []
+        if self._pending_FTCycleDecoder is not None and self._pending_FTCycleDecoder.done():
+            try:
+                ready = list(self._pending_FTCycleDecoder.result() or [])
+            except Exception:
+                ready = []
+            self._pending_FTCycleDecoder = None
         now = time.time()
         slot = int(now // self.cycle_sec)
         if self._cur_slot == -1:
             self._cur_slot = slot
         self._buf.append(audio.copy())
         if slot == self._cur_slot:
-            return []
+            return ready
 
         # Cycle boundary crossed -> decode previous window
         self._cur_slot = slot
         if not self._buf:
-            return []
+            return ready
         full = np.concatenate(self._buf)
         self._buf.clear()
         if len(full) < self.sr:
-            return []
-        return self._decode_cycle(full)
+            return ready
+        if get_runtime_hw_config().get('async_decoders', True):
+            self._submit_async(full)
+            return ready
+        _p_extra = self.parallel_bank.feed(audio) if hasattr(self, 'parallel_bank') and self.parallel_bank is not None else []
+        if _p_extra and isinstance(ready + self._decode_cycle(full), list):
+            _seen_m = {(str(d.get('msg','')), int(d.get('hz',0))//10) for d in ready + self._decode_cycle(full)}
+            for _pd in _p_extra:
+                _k = (str(_pd.get('msg','')), int(_pd.get('hz',0))//10)
+                if _k not in _seen_m:
+                    _seen_m.add(_k)
+                    ready + self._decode_cycle(full).append(_pd)
+        return ready + self._decode_cycle(full)
+
+    def _submit_async(self, wav):
+        if self._pending_FTCycleDecoder is not None and not self._pending_FTCycleDecoder.done():
+            return
+        fut = submit_bg(self._decode_cycle, wav)
+        if fut is not None:
+            self._pending_FTCycleDecoder = fut
 
     def _decode_cycle(self, wav: np.ndarray) -> list[dict]:
         import shutil
@@ -721,36 +1013,11 @@ class FTCycleDecoder:
         results = []
 
         # 1. Try external WSJT-X `jt9` binary if installed (FT8 / FT4)
-        jt9 = shutil.which("jt9")
         v_up = self.variant.upper()
-        if jt9 and ("FT8" in v_up or "FT4" in v_up):
-            try:
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                    wpath = tf.name
-                pcm = (np.clip(wav, -1.0, 1.0) * 32767.0).astype(np.int16)
-                with wave.open(wpath, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(self.sr)
-                    wf.writeframes(pcm.tobytes())
-                flag = "--ft4" if "FT4" in v_up else "--ft8"
-                out = subprocess.check_output([jt9, flag, "-d", "2", wpath], text=True, stderr=subprocess.DEVNULL, timeout=3.0)
-                os.unlink(wpath)
-                for line in out.splitlines():
-                    parts = line.split()
-                    if len(parts) >= 6 and parts[0].isdigit():
-                        results.append({
-                            "utc": parts[0],
-                            "snr": int(parts[1]),
-                            "dt": float(parts[2]),
-                            "hz": int(parts[3]),
-                            "msg": " ".join(parts[5:]),
-                            "src": "jt9",
-                        })
-                if results:
-                    return results
-            except Exception:
-                pass
+        if "FT8" in v_up or "FT4" in v_up:
+            jt_res = run_jt9_decode(wav, self.sr, mode=("FT4" if "FT4" in v_up else "FT8"), depth=2)
+            if jt_res:
+                return jt_res
 
         # 2. Built-in spectral GFSK passband activity detector (always active for FT8/FT4/FT2/JS8)
         n = min(len(wav), 16384)
@@ -776,7 +1043,7 @@ class FTCycleDecoder:
                     "snr": snr,
                     "dt": 0.0,
                     "hz": hz,
-                    "msg": f"[{mode_tag} SYNC CARRIER @ {hz} Hz — install wsjtx/jt9 for LDPC text]",
+                    "msg": f"[{mode_tag} CARRIER @ {hz} Hz — no LDPC decode]" if _find_ext_bin("jt9") else f"[{mode_tag} SYNC CARRIER @ {hz} Hz — install wsjtx/jt9 for LDPC text]",
                     "src": "dsp",
                 })
         return results
@@ -792,21 +1059,39 @@ class WSPRCycleDecoder:
         self.cycle_sec = 120.0
         self._cur_slot = -1
         self._buf: list[np.ndarray] = []
+        self._pending_WSPRCycleDecoder = None
 
     def feed(self, audio: np.ndarray) -> list[dict]:
+        ready = []
+        if self._pending_WSPRCycleDecoder is not None and self._pending_WSPRCycleDecoder.done():
+            try:
+                ready = list(self._pending_WSPRCycleDecoder.result() or [])
+            except Exception:
+                ready = []
+            self._pending_WSPRCycleDecoder = None
         now = time.time()
         slot = int(now // self.cycle_sec)
         if self._cur_slot == -1:
             self._cur_slot = slot
         self._buf.append(audio.copy())
         if slot == self._cur_slot:
-            return []
+            return ready
         self._cur_slot = slot
         full = np.concatenate(self._buf) if self._buf else np.zeros(0, dtype=np.float32)
         self._buf.clear()
         if len(full) < self.sr * 2:
-            return []
-        return self._decode_window(full)
+            return ready
+        if get_runtime_hw_config().get('async_decoders', True):
+            self._submit_async(full)
+            return ready
+        return ready + self._decode_window(full)
+
+    def _submit_async(self, wav):
+        if self._pending_WSPRCycleDecoder is not None and not self._pending_WSPRCycleDecoder.done():
+            return
+        fut = submit_bg(self._decode_window, wav)
+        if fut is not None:
+            self._pending_WSPRCycleDecoder = fut
 
     def _decode_window(self, wav: np.ndarray) -> list[dict]:
         import shutil
@@ -816,27 +1101,9 @@ class WSPRCycleDecoder:
 
         utc = time.strftime("%H%M", time.gmtime())
         results = []
-        wsprd = shutil.which("wsprd")
-        if wsprd:
-            try:
-                with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
-                    wpath = tf.name
-                pcm = (np.clip(wav, -1.0, 1.0) * 32767.0).astype(np.int16)
-                with wave.open(wpath, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(self.sr)
-                    wf.writeframes(pcm.tobytes())
-                out = subprocess.check_output([wsprd, "-f", "14.0956", wpath], text=True, stderr=subprocess.DEVNULL, timeout=8.0)
-                os.unlink(wpath)
-                for line in out.splitlines():
-                    p = line.split()
-                    if len(p) >= 6 and p[0].isdigit():
-                        results.append({"utc": p[0], "snr": int(float(p[1])), "hz": int(round(float(p[3]) * 1e6) % 10000), "msg": " ".join(p[5:])})
-                if results:
-                    return results
-            except Exception:
-                pass
+        ws_res = run_wsprd_decode(wav, self.sr, dial_mhz=14.0956)
+        if ws_res:
+            return ws_res
 
         # Built-in 1400-1600 Hz WSPR subband spectral spotter
         n = min(len(wav), 32768)
@@ -911,6 +1178,182 @@ class MSK144Decoder:
         return pings
 
 
+
+
+def encode_wefax_rgb_image(rgb: np.ndarray, sr: int = 12000, variant: str = "IOC576 / 120 LPM (Standard)", max_lines: int = 120) -> np.ndarray:
+    """Modulate an RGB image as greyscale HF WEFAX (300/675 Hz start tone + phasing + scanlines)."""
+    start_hz = 675.0 if "288" in variant else 300.0
+    lpm = 60.0 if "60 LPM" in variant else 120.0
+    line_s = 60.0 / lpm
+    n_line = max(64, int(round(sr * line_s)))
+    ph_n = max(8, int(n_line * 0.05))
+
+    # Convert RGB -> luminance [0..1] and resize height to max_lines
+    lum = (0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]) / 255.0
+    yi = np.linspace(0, lum.shape[0] - 1, max_lines).astype(np.int32)
+    lum = lum[yi]
+    # 1.2s start tone (FM alternating 1500/2300 Hz at start_hz)
+    t_s = np.arange(int(sr * 1.2), dtype=np.float64) / float(sr)
+    segs = [1900.0 + 400.0 * np.sign(np.sin(2.0 * np.pi * start_hz * t_s))]
+    # 4 phasing lines (white bar with 5% black sync pulse)
+    for _ in range(4):
+        ln = np.full(n_line, 2300.0, dtype=np.float64)
+        ln[:ph_n] = 1500.0
+        segs.append(ln)
+    # Image lines
+    xp = np.linspace(0.0, 1.0, lum.shape[1])
+    xq = np.linspace(0.0, 1.0, n_line - ph_n)
+    for row in lum:
+        ln = np.full(n_line, 1500.0, dtype=np.float64)
+        ln[ph_n:] = 1500.0 + 800.0 * np.interp(xq, xp, row)
+        segs.append(ln)
+    f_all = np.concatenate(segs)
+    return np.ascontiguousarray(np.sin(2.0 * np.pi * np.cumsum(f_all) / float(sr)), dtype=np.float32)
+
+
+class JT65Q65CycleDecoder:
+    """UTC-aligned cycle collector for JT65 (60s) & Q65 (15/30/60/120/300s) with real `jt9` FEC decoding."""
+
+    def __init__(self, sr: int = 12000, mode_tag: str = "JT65", cycle_sec: float = 60.0):
+        self.sr = sr
+        self.mode_tag = mode_tag
+        self.variant = "JT65A"
+        self.submode = "A"
+        self.cycle_sec = float(cycle_sec)
+        self._cur_slot = -1
+        self._buf: list[np.ndarray] = []
+        self._pending = None
+
+    def configure(self, sr: int, mode_tag: str, variant: str):
+        self.sr = sr
+        self.mode_tag = mode_tag
+        self.variant = variant or mode_tag
+        if mode_tag == "Q65":
+            tr, sub, _ = parse_q65_submode(self.variant)
+            self.cycle_sec = float(tr)
+            self.submode = sub
+        else:
+            self.cycle_sec = 60.0
+            v_up = self.variant.upper()
+            self.submode = "C" if "JT65C" in v_up else ("B" if "JT65B" in v_up else "A")
+        self._buf.clear()
+        self._cur_slot = -1
+
+    def _decode_cycle(self, full: np.ndarray) -> list[dict]:
+        jt_res = run_jt9_decode(
+            full, self.sr, mode=self.mode_tag, tr_sec=int(round(self.cycle_sec)), submode=self.submode, depth=2,
+        )
+        if jt_res:
+            return jt_res
+        n = min(len(full), 32768)
+        mag = np.abs(np.fft.rfft(full[:n] * np.hanning(n)))
+        freqs = np.fft.rfftfreq(n, 1.0 / self.sr)
+        mask = (freqs >= 300.0) & (freqs <= 2600.0)
+        f_sub, m_sub = freqs[mask], mag[mask]
+        med = float(np.median(m_sub) + 1e-9)
+        order = np.argsort(m_sub)[::-1]
+        utc = time.strftime("%H%M%S", time.gmtime())
+        out, used = [], []
+        for idx in order:
+            if len(out) >= 5:
+                break
+            hz = int(round(float(f_sub[idx])))
+            snr = int(round(20.0 * np.log10((float(m_sub[idx]) + 1e-9) / med) - 20.0))
+            if snr < -28:
+                break
+            if all(abs(hz - u) >= 90 for u in used):
+                used.append(hz)
+                out.append({"utc": utc, "snr": snr, "dt": 0.0, "hz": hz, "msg": f"[{self.mode_tag} SYNC @ {hz} Hz]"})
+        return out
+
+    def feed(self, audio: np.ndarray) -> list[dict]:
+        ready = []
+        if self._pending is not None and self._pending.done():
+            try:
+                ready = list(self._pending.result() or [])
+            except Exception:
+                ready = []
+            self._pending = None
+        now = time.time()
+        slot = int(now // self.cycle_sec)
+        if self._cur_slot == -1:
+            self._cur_slot = slot
+        self._buf.append(audio.copy())
+        if slot == self._cur_slot:
+            return ready
+        self._cur_slot = slot
+        full = np.concatenate(self._buf) if self._buf else np.zeros(0, dtype=np.float32)
+        self._buf.clear()
+        if len(full) < self.sr:
+            return ready
+        if get_runtime_hw_config().get("async_decoders", True):
+            if self._pending is None or self._pending.done():
+                self._pending = submit_bg(self._decode_cycle, full)
+            return ready
+        return ready + self._decode_cycle(full)
+
+
+
+
+class DVBurstDetector:
+    """Clean-room 48 kHz 4-FSK / C4FM burst & activity detector for DMR, P25 Phase 1 & M17."""
+
+    def __init__(self, sr: int = 48000, mode_tag: str = "dmr"):
+        self.sr = sr
+        self.mode_tag = mode_tag
+        self._noise_rms = 0.012
+        self._in_burst = False
+        self._burst_samps = 0
+        self._peak_snr = -20.0
+
+    def configure(self, sr: int, mode_tag: str):
+        self.sr = sr
+        self.mode_tag = mode_tag
+        self._in_burst = False
+        self._burst_samps = 0
+
+    def feed(self, audio: np.ndarray) -> list[dict]:
+        if len(audio) < 256:
+            return []
+        rms = float(np.sqrt(np.mean(audio ** 2)) + 1e-9)
+        if not self._in_burst:
+            floor = max(1e-4, rms)
+            self._noise_rms = min(floor * 1.2, 0.96 * self._noise_rms + 0.04 * floor)
+        snr = 20.0 * np.log10(rms / (self._noise_rms + 1e-9))
+
+        # Check baseband energy in 200..4500 Hz (4800-baud 4-FSK discriminator spectrum)
+        mag = np.abs(np.fft.rfft(audio * np.hanning(len(audio))))
+        freqs = np.fft.rfftfreq(len(audio), 1.0 / self.sr)
+        in_mask = (freqs >= 200) & (freqs <= min(4500.0, self.sr * 0.38))
+        hi_mask = freqs > min(8000.0, self.sr * 0.42)
+        in_e = float(np.mean(mag[in_mask])) + 1e-9 if np.any(in_mask) else 1e-9
+        hi_e = float(np.mean(mag[hi_mask])) + 1e-9 if np.any(hi_mask) else 1e-9
+        spec_ok = (in_e / hi_e) > 1.5
+
+        events = []
+        if snr > 6.0 and spec_ok:
+            if not self._in_burst:
+                self._in_burst = True
+                self._burst_samps = len(audio)
+                self._peak_snr = snr
+            else:
+                self._burst_samps += len(audio)
+                self._peak_snr = max(self._peak_snr, snr)
+        elif self._in_burst:
+            dur_ms = int(round(self._burst_samps * 1000.0 / float(self.sr)))
+            self._in_burst = False
+            self._burst_samps = 0
+            if dur_ms >= 45:
+                events.append({
+                    "utc": time.strftime("%H%M%S", time.gmtime()),
+                    "snr": int(round(self._peak_snr)),
+                    "dur_ms": dur_ms,
+                    "mode": self.mode_tag.upper(),
+                    "msg": f"{self.mode_tag.upper()} 4-FSK BURST ({dur_ms} ms, {self._peak_snr:+.1f} dB)",
+                })
+        return events
+
+
 class MultiChannelDecoder:
     """Simultaneous multi-frequency passband decoder supporting all mode families & variants."""
 
@@ -932,39 +1375,69 @@ class MultiChannelDecoder:
         self.ft_dec = FTCycleDecoder(sr=sr)
         self.wspr_dec = WSPRCycleDecoder(sr=sr)
         self.msk_dec = MSK144Decoder(sr=sr)
+        self.jt_q65_dec = JT65Q65CycleDecoder(sr=sr)
+        self.dv_dec = DVBurstDetector(sr=sr)
+        self.chat_dec = None
+        self.jtty_dec = None
+        self._agc_gain = 1.0
+        self._agc_hang = 0
+        self._agc_noise = 1e-4
+        self._chat_stream_buf = ''
+        self.psk_dec = None
 
     def configure(self, profile_name: str, sr: int = 12000, variant: str = "", usos: bool = True, rev: bool = False):
         self.sr = sr
         self.family = profile_family(profile_name)
-        self.variant = variant or MODE_VARIANTS[self.family][0]
+        _vlist = [v for v in MODE_VARIANTS.get(self.family, []) if v != "Auto"]
+        self.auto_submode = (variant == "Auto")
+        if not variant or variant == "Auto":
+            self.variant = _vlist[0] if _vlist else ""
+        else:
+            self.variant = variant
         self.usos = usos
         self.rev = rev
         self.channels.clear()
+        self._chat_stream_buf = ''
 
         if self.family == "hf300":
             mark, space = (2110.0, 2310.0) if "2110" in self.variant else (1600.0, 1800.0)
             self.packet_dec = PacketAFSKDecoder(sr=sr, baud=300.0, mark_hz=mark, space_hz=space)
-        elif self.family in ("vhf1200", "pkt9600"):
+        elif self.family == "vhf1200":
             self.packet_dec = PacketAFSKDecoder(sr=sr, baud=1200.0, mark_hz=1200.0, space_hz=2200.0)
+        elif self.family == "pkt9600":
+            self.packet_dec = PacketAFSKDecoder(sr=sr, baud=9600.0, g3ruh=True)
+        elif self.family == "psk31":
+            baud, is_qpsk = parse_psk_variant(self.variant)
+            self.psk_dec = PSK31Decoder(sr=sr, center_hz=self.selected_hz, baud=baud, is_qpsk=is_qpsk)
         elif self.family == "sstv":
             self.sstv_dec.configure(sr=sr, variant_label=self.variant)
         elif self.family == "wefax":
             self.image_dec = ImageLineDecoder(sr=sr)
         elif self.family == "hell":
             self.hell_dec = HellTapeDecoder(sr=sr, center_hz=self.selected_hz, variant=self.variant)
-        elif self.family in ("ft8_js8", "ft4_ft2"):
+        elif self.family in ("ft8_js8", "ft4_ft2", "js8"):
             self.ft_dec.configure(sr=sr, variant=self.variant)
         elif self.family == "wspr":
             self.wspr_dec = WSPRCycleDecoder(sr=sr)
         elif self.family == "msk144":
             self.msk_dec = MSK144Decoder(sr=sr)
+        elif self.family in ("jt65", "q65"):
+            self.jt_q65_dec.configure(sr, self.family.upper(), self.variant)
+        elif self.family in ("ifk", "mfsk16", "olivia", "mt63"):
+            self.chat_dec = create_chat_decoder(self.family, sr=sr, center_hz=self.selected_hz, variant=self.variant)
+        elif self.family == "jtty":
+            self.jtty_dec = JTTYDecoder(sr=sr, center_hz=self.selected_hz, variant=self.variant)
+        elif self.family in ("dmr", "p25", "m17"):
+            self.dv_dec.configure(sr, self.family)
+        else:
+            self.chat_dec = None
 
     def set_mode(self, profile_name: str, sr: int = 12000):
         self.configure(profile_name, sr=sr)
 
     def _make_chan(self, freq_hz: float):
         if self.family == "cw":
-            return CWDecoder(sr=self.sr, freq_hz=freq_hz)
+            return CWDecoder(sr=self.sr, freq_hz=freq_hz, wpm=_parse_cw_wpm(self.variant))
         if self.family == "rtty":
             baud, shift, v_rev = parse_rtty_variant(self.variant)
             return RTTYDecoder(sr=self.sr, center_hz=freq_hz, shift_hz=shift, baud=baud, reverse=(v_rev or self.rev), usos=self.usos)
@@ -997,6 +1470,44 @@ class MultiChannelDecoder:
                 peaks.append((b_hz, snr))
         return peaks
 
+    def _apply_soft_agc(self, audio: np.ndarray) -> np.ndarray:
+        """Noise-gated RMS AGC with fast quiet-signal recovery, hang time, and soft limiter."""
+        x = audio.astype(np.float32, copy=False)
+        prev_gain = float(self._agc_gain)
+        rms = float(np.sqrt(np.mean(x * x)) + 1e-8)
+        peak = float(np.max(np.abs(x)) + 1e-8)
+
+        # Track slow noise floor estimate on quieter chunks
+        if rms < self._agc_noise * 2.2 or self._agc_noise < 1e-6:
+            self._agc_noise = 0.96 * self._agc_noise + 0.04 * rms
+        else:
+            self._agc_noise = 0.999 * self._agc_noise + 0.001 * rms
+
+        if rms > max(1.5e-4, self._agc_noise * 1.8):
+            target_rms = 0.18
+            desired = float(np.clip(target_rms / rms, 0.2, 18.0))
+            if desired < self._agc_gain:
+                # Signal jumped up: fast attack + hang timer to avoid pumping
+                alpha = 0.22
+                self._agc_gain = (1.0 - alpha) * self._agc_gain + alpha * desired
+                self._agc_hang = int(max(1, round(0.6 * self.sr / max(len(x), 1))))
+            else:
+                if self._agc_hang > 0:
+                    self._agc_hang -= 1
+                else:
+                    # Recover smoothly but briskly when input is very quiet (-34 dB)
+                    alpha = 0.18 if desired > self._agc_gain * 1.8 else 0.04
+                    self._agc_gain = (1.0 - alpha) * self._agc_gain + alpha * desired
+        elif self._agc_hang > 0:
+            self._agc_hang -= 1
+
+        g_ramp = np.linspace(float(prev_gain), float(self._agc_gain), len(x), dtype=np.float32)
+        y = x * g_ramp
+        lim_peak = float(np.max(np.abs(y)) + 1e-8)
+        if lim_peak > 0.92:
+            y = y * (0.92 / lim_peak)
+        return y.astype(np.float32)
+
     def process(self, audio: np.ndarray, multi: bool = True) -> dict:
         now = time.time()
         res = {
@@ -1026,8 +1537,16 @@ class MultiChannelDecoder:
         if self.family == "msk144":
             res["msk_pings"] = self.msk_dec.feed(audio)
             return res
+        if self.family in ("jt65", "q65"):
+            res["ft_decodes"] = self.jt_q65_dec.feed(audio)
+            return res
+        if self.family == "freedv":
+            return res
+        if self.family in ("dmr", "p25", "m17"):
+            res["dv_events"] = self.dv_dec.feed(audio)
+            return res
 
-        if self.family in ("ft8_js8", "ft4_ft2"):
+        if self.family in ("ft8_js8", "ft4_ft2", "js8"):
             res["ft_decodes"] = self.ft_dec.feed(audio)
             for fd in res["ft_decodes"]:
                 self._extract_heard(fd["msg"], fd["hz"], float(fd["snr"]))
@@ -1061,8 +1580,50 @@ class MultiChannelDecoder:
             res["arq_snr"] = float(20.0 * np.log10((float(np.percentile(mag, 95)) + 1e-9) / med))
             return res
 
+        if len(audio) > 0:
+            audio = self._apply_soft_agc(audio)
         peaks = self._scan_peaks(audio, multi=multi)
         sel_bin = int(round(self.selected_hz / 50.0) * 50)
+        if self.family == "jtty":
+            if self.jtty_dec is None or getattr(self.jtty_dec, "variant", None) != self.variant:
+                self.jtty_dec = JTTYDecoder(sr=self.sr, center_hz=self.selected_hz, variant=self.variant)
+            self.jtty_dec.set_center_hz(self.selected_hz)
+            txt = self.jtty_dec.feed(audio)
+            res["selected_text"] = txt
+            if txt:
+                self._chat_stream_buf = (self._chat_stream_buf + txt)[-80:]
+                self._extract_heard(txt, int(self.selected_hz), 10.0)
+            res["streams"] = [(int(self.selected_hz), 10.0, self._chat_stream_buf)] if self._chat_stream_buf else []
+            return res
+
+        if self.family in ("ifk", "mfsk16", "olivia", "mt63"):
+            if (
+                self.chat_dec is None
+                or getattr(self.chat_dec, "variant", None) != self.variant
+                or not type(self.chat_dec).__name__.lower().startswith(self.family[:4])
+            ):
+                self.chat_dec = create_chat_decoder(self.family, sr=self.sr, center_hz=self.selected_hz, variant=self.variant)
+            self.chat_dec.set_center_hz(self.selected_hz)
+            txt = self.chat_dec.feed(audio)
+            res["selected_text"] = txt
+            if txt:
+                self._chat_stream_buf = (self._chat_stream_buf + txt)[-80:]
+                self._extract_heard(txt, int(self.selected_hz), 10.0)
+            res["streams"] = [(int(self.selected_hz), 10.0, self._chat_stream_buf)] if self._chat_stream_buf else []
+            return res
+
+        if self.family == "psk31":
+            baud, is_qpsk = parse_psk_variant(self.variant)
+            if self.psk_dec is None or abs(getattr(self.psk_dec, "center_hz", self.selected_hz) - self.selected_hz) > 2.0 or getattr(self.psk_dec, "baud", baud) != baud or getattr(self.psk_dec, "is_qpsk", False) != is_qpsk:
+                self.psk_dec = PSK31Decoder(sr=self.sr, center_hz=self.selected_hz, baud=baud, is_qpsk=is_qpsk)
+            txt = self.psk_dec.feed(audio)
+            res["selected_text"] = txt
+            if txt:
+                self._chat_stream_buf = (self._chat_stream_buf + txt)[-80:]
+                self._extract_heard(txt, int(self.selected_hz), 10.0)
+            res["streams"] = [(int(self.selected_hz), 10.0, self._chat_stream_buf)] if self._chat_stream_buf else []
+            return res
+
         for f_bin, snr in peaks:
             if f_bin not in self.channels:
                 self.channels[f_bin] = {"dec": self._make_chan(float(f_bin)), "buf": "", "last": now, "snr": snr}
@@ -1110,7 +1671,10 @@ class MultiChannelDecoder:
 
 # --- VARIANT-AWARE REAL RF TX ENCODERS ---
 
-def encode_cw_text(text: str, sr: int = 12000, freq_hz: float = 700.0, wpm: float = 20.0, farnsworth: bool = False) -> np.ndarray:
+def encode_cw_text(text: str, sr: int = 12000, freq_hz: float = 700.0, wpm: float = 20.0, farnsworth: bool = False, variant: str = "") -> np.ndarray:
+    if variant:
+        wpm = _parse_cw_wpm(variant)
+
     dot_n = int(sr * (1.2 / max(6.0, wpm)))
     gap_scale = 1.8 if farnsworth else 1.0
     ramp = max(8, int(sr * 0.005))
@@ -1134,12 +1698,11 @@ def encode_cw_text(text: str, sr: int = 12000, freq_hz: float = 700.0, wpm: floa
 
 def encode_rtty_text(text: str, sr: int = 12000, center_hz: float = 2210.0, variant: str = "", rev_override: bool = False) -> np.ndarray:
     baud, shift_hz, v_rev = parse_rtty_variant(variant)
-    spb = max(16, int(round(sr / baud)))
     mark_hz = center_hz - shift_hz / 2.0
     space_hz = center_hz + shift_hz / 2.0
     if v_rev or rev_override:
         mark_hz, space_hz = space_hz, mark_hz
-    bits = [1] * 8
+    bits = [1] * 10
     in_figs = False
     for ch in text.upper():
         if ch in CHAR_TO_BAUDOT_LTRS:
@@ -1158,32 +1721,44 @@ def encode_rtty_text(text: str, sr: int = 12000, center_hz: float = 2210.0, vari
         for b in range(5):
             bits.append((code >> b) & 1)
         bits += [1, 1]
-    freqs = np.repeat([mark_hz if b else space_hz for b in bits], spb).astype(np.float64)
+    bits += [1] * 6
+    # Fractional sample timing prevents cumulative baud drift on long messages
+    n_total = max(1, int(round(len(bits) * float(sr) / float(baud))))
+    bit_idx = np.minimum(len(bits) - 1, (np.arange(n_total, dtype=np.float64) * float(baud) / float(sr)).astype(np.int64))
+    bit_arr = np.asarray(bits, dtype=np.int8)[bit_idx]
+    freqs = np.where(bit_arr != 0, mark_hz, space_hz).astype(np.float64)
     return np.sin(2.0 * np.pi * np.cumsum(freqs) / float(sr)).astype(np.float32)
 
 
 def encode_psk_text(text: str, sr: int = 12000, center_hz: float = 1500.0, variant: str = "") -> np.ndarray:
     baud, is_qpsk = parse_psk_variant(variant)
-    spb = max(16, int(round(sr / baud)))
-    bits = [0] * 16
+    spb_f = float(sr) / max(1.0, float(baud))
+    bits = [0] * 24  # Two-tone cosine preamble for instant RX timing & AFC lock
     for ch in text:
         vc = CHAR_TO_VARICODE.get(ch) or CHAR_TO_VARICODE.get(ch.lower())
         if vc:
             bits.extend(int(b) for b in vc)
             bits.extend([0, 0])
-    bits.extend([1] * 12)
-    env_i = np.zeros(len(bits) * spb, dtype=np.float32)
-    env_q = np.zeros(len(bits) * spb, dtype=np.float32)
+    bits.extend([1] * 14)
+
+    # Build complex symbol stream (G3PLX cosine-shaped transitions through zero on BPSK 0-bits)
+    syms = np.empty(len(bits) + 1, dtype=np.complex128)
     phase = 0.0
+    syms[0] = 1.0 + 0.0j
     for i, b in enumerate(bits):
-        s = i * spb
-        next_phase = phase if b == 1 else (phase + (np.pi / 2.0 if is_qpsk else np.pi))
-        ramp = np.linspace(phase, next_phase, spb, dtype=np.float32)
-        env_i[s:s + spb] = np.cos(ramp)
-        env_q[s:s + spb] = np.sin(ramp)
-        phase = next_phase
-    t = np.arange(len(env_i), dtype=np.float64) / float(sr)
-    return (env_i * np.cos(2.0 * np.pi * center_hz * t) - env_q * np.sin(2.0 * np.pi * center_hz * t)).astype(np.float32)
+        if b == 0:
+            phase += (np.pi / 2.0 if is_qpsk else np.pi)
+        syms[i + 1] = np.exp(1j * phase)
+
+    n_total = max(1, int(round(len(bits) * spb_f)))
+    pos_f = np.arange(n_total, dtype=np.float64) / spb_f
+    k = np.minimum(len(bits) - 1, pos_f.astype(np.int64))
+    u = pos_f - k
+    w = 0.5 * (1.0 - np.cos(np.pi * u))
+    bb = (1.0 - w) * syms[k] + w * syms[k + 1]
+    t = np.arange(n_total, dtype=np.float64) / float(sr)
+    wav = np.real(bb * np.exp(1j * 2.0 * np.pi * float(center_hz) * t))
+    return np.ascontiguousarray(wav, dtype=np.float32)
 
 
 def _ax25_addr(call_ssid: str, last: bool = False) -> bytes:
@@ -1204,6 +1779,62 @@ def _crc16_ccitt(data: bytes) -> int:
     return crc ^ 0xFFFF
 
 
+# APRS 1.0.1 spec payload limits
+APRS_LIMITS = {
+    "Message": 67,   # message text body (excluding :DEST     : and {msgid)
+    "Status": 62,    # status text after '>'
+    "Position": 43,  # comment after position/symbol
+    "Raw": 256,      # AX.25 UI info field max bytes
+}
+
+
+def sanitize_aprs_payload(ptype: str, payload: str, to_call: str = "APRS") -> tuple[str, list[str]]:
+    """Enforce APRS 1.0.1 length limits and forbidden characters (|, ~, {)."""
+    warnings = []
+    txt = (payload or "").strip()
+    max_len = APRS_LIMITS.get(ptype, 256)
+
+    if ptype == "Message":
+        # Strip forbidden characters per APRS 1.0.1 spec ch. 14
+        cleaned = re.sub(r"[|~{]", "", txt)
+        if cleaned != txt:
+            warnings.append("Removed forbidden APRS message chars (| ~ {).")
+            txt = cleaned
+        if len(txt) > max_len:
+            warnings.append(f"Message truncated from {len(txt)} to {max_len} chars (APRS 1.0.1 limit).")
+            txt = txt[:max_len]
+        # Format as standard APRS addressee message frame :CALLSIGN :text
+        dest9 = (to_call or "APRS").strip().upper()[:9].ljust(9)
+        return f":{dest9}:{txt}", warnings
+
+    if ptype == "Status":
+        body = txt[1:] if txt.startswith(">") else txt
+        if len(body) > max_len:
+            warnings.append(f"Status truncated from {len(body)} to {max_len} chars (APRS 1.0.1 limit).")
+            body = body[:max_len]
+        return f">{body}", warnings
+
+    if ptype == "Position":
+        # Enforce comment limit after the position header if present
+        if txt.startswith("!") and len(txt) >= 20:
+            hdr, cmt = txt[:20], txt[20:]
+            if len(cmt) > max_len:
+                warnings.append(f"Position comment truncated from {len(cmt)} to {max_len} chars.")
+                cmt = cmt[:max_len]
+            return hdr + cmt, warnings
+        if len(txt) > max_len:
+            warnings.append(f"Position comment truncated from {len(txt)} to {max_len} chars.")
+            txt = txt[:max_len]
+        return txt, warnings
+
+    # Raw AX.25 UI info field limit
+    raw_b = txt.encode("ascii", errors="replace")
+    if len(raw_b) > 256:
+        warnings.append(f"Raw AX.25 payload truncated from {len(raw_b)} to 256 bytes.")
+        txt = raw_b[:256].decode("ascii", errors="ignore")
+    return txt, warnings
+
+
 def encode_ax25_packet(src: str, dest: str, path: str, payload: str, sr: int = 12000, family: str = "vhf1200", variant: str = "") -> np.ndarray:
     """Real spec-compliant AX.25 UI frame encoder (CRC-16 FCS + HDLC bit-stuffing + NRZI + AFSK/FSK)."""
     hops = [h.strip() for h in path.split(",") if h.strip()] if path.strip() else []
@@ -1213,7 +1844,7 @@ def encode_ax25_packet(src: str, dest: str, path: str, payload: str, sr: int = 1
     for i, h in enumerate(hops):
         raw.extend(_ax25_addr(h, last=(i == len(hops) - 1)))
     raw.extend(b"\x03\xF0")  # UI frame + No Layer 3
-    raw.extend(payload.encode("ascii", errors="replace"))
+    raw.extend(payload.encode("ascii", errors="replace")[:256])
     fcs = _crc16_ccitt(bytes(raw))
     raw.append(fcs & 0xFF)
     raw.append((fcs >> 8) & 0xFF)

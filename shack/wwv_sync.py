@@ -1,3 +1,4 @@
+import os
 import datetime
 import math
 import shutil
@@ -300,6 +301,17 @@ def set_linux_system_clock(target_utc: datetime.datetime, pause_ntp: bool = Fals
     cmd_parts.append(f"date -u -s '{epoch_str}'")
     shell_cmd = " && ".join(cmd_parts)
 
+    if os.name == "nt":
+        ps_date = target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ps_cmd = f"Set-Date -Date ([DateTime]::Parse('{ps_date}').ToLocalTime())"
+        try:
+            import ctypes
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", f'-NoProfile -Command "{ps_cmd}"', None, 1)
+            if rc > 32:
+                return True, f"Requested Windows elevated clock sync to {iso_str}"
+            return False, f"Windows UAC prompt cancelled or denied (code {rc})."
+        except Exception as e:
+            return False, f"Windows clock sync error (run PowerShell as Admin): {ps_cmd} ({e})"
     if shutil.which("pkexec"):
         try:
             r = subprocess.run(["pkexec", "sh", "-c", shell_cmd], capture_output=True, text=True, timeout=30.0)
@@ -309,3 +321,23 @@ def set_linux_system_clock(target_utc: datetime.datetime, pause_ntp: bool = Fals
         except Exception as e:
             return False, f"pkexec error: {e}"
     return False, f"pkexec not found. Run manually: sudo {shell_cmd}"
+
+
+def set_system_clock(target_utc: datetime.datetime, pause_ntp: bool = False) -> tuple[bool, str]:
+    """Cross-platform OS UTC clock sync (Linux pkexec or Windows elevated PowerShell Set-Date)."""
+    import sys
+    if sys.platform.startswith("win"):
+        iso = target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        ps_inner = f"Set-Date -Date ([datetime]::Parse('{iso}').ToLocalTime())"
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", f"Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile -Command \"{ps_inner}\"'"],
+                capture_output=True, text=True, timeout=30.0,
+            )
+            if r.returncode == 0:
+                return True, f"Windows clock sync launched for {iso}"
+            return False, f"UAC cancelled or failed: {(r.stderr or '').strip()[:100]}"
+        except Exception as e:
+            return False, f"Windows clock sync error: {e}"
+    return set_linux_system_clock(target_utc, pause_ntp=pause_ntp)
+

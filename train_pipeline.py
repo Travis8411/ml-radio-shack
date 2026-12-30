@@ -1,3 +1,4 @@
+from shack.hw_accel import TORCH_DEVICE_CHOICES, AMP_CHOICES, format_hw_summary, detect_hardware
 import argparse
 import datetime
 import glob
@@ -18,37 +19,32 @@ BACKUP_DIR = ".train_backups"
 LOG_DIR = "logs"
 
 # Ordered fastest-first based on RTX 3050 (4 GB VRAM) runtime profile
-LIGHT_BACKPORT_MODES = ["ft8_js8", "ft4_ft2", "wspr", "msk144", "hell", "mode_classifier"]
-LIGHT_LEGACY_MODES = [
-    "ifk", "mfsk16", "psk31", "winlink", "ssb_voice",
-    "olivia", "mt63", "cw", "rtty", "hf300", "vhf1200", "pkt9600",
+# Well-trained Light denoisers (kept on disk, removed from default training pool):
+#   cw, rtty, hf300, vhf1200, pkt9600, hell, olivia, ifk, mfsk16, ssb_voice, sstv, wefax
+LIGHT_BACKPORT_MODES = [
+    "jtty", "ifk", "mfsk16", "olivia", "mt63", "psk31",
+    "hf300", "pkt9600", "cw", "rtty", "vhf1200", "hell", "mode_classifier",
 ]
+LIGHT_LEGACY_MODES = []
 
 # (mode_key, heavy_onnx_filename, vram_safe_batch_size, baseline_est_sec_at_4000_steps)
+# Round 14 pre-ship refresh: all new/updated submode families & 24-class classifier (bs=2 safe for 4 GB VRAM).
+# Already converged Heavy models retained on disk: ssb_voice, cw, rtty, sstv, wefax.
 HEAVY_FAST_QUEUE = [
-    ("ifk",       "ifk_v3_heavy.onnx",       4, 380),
-    ("mfsk16",    "mfsk16_v3_heavy.onnx",    4, 380),
-    ("psk31",     "psk31_v3_heavy.onnx",     4, 380),
-    ("winlink",   "winlink_v3_heavy.onnx",   4, 400),
-    ("ssb_voice", "ssb_voice_v3_heavy.onnx", 4, 420),
-    ("msk144",    "msk144_v3_heavy.onnx",    4, 380),
-    ("cw",        "cw_v3_heavy.onnx",        4, 460),
-    ("rtty",      "rtty_v3_heavy.onnx",      4, 460),
-    ("hf300",     "hf300_v3_heavy.onnx",     4, 460),
-    ("vhf1200",   "vhf1200_v3_heavy.onnx",   4, 460),
-    ("hell",      "hell_v3_heavy.onnx",      4, 460),
-    ("sstv",      "sstv_v3_heavy.onnx",      4, 520),
-    ("wefax",     "wefax_v3_heavy.onnx",     4, 520),
+    ("jtty",    "jtty_v3_heavy.onnx",    2, 240),
+    ("ifk",     "ifk_v3_heavy.onnx",     2, 240),
+    ("mfsk16",  "mfsk16_v3_heavy.onnx",  2, 240),
+    ("psk31",   "psk31_v3_heavy.onnx",   2, 240),
+    ("hf300",   "hf300_v3_heavy.onnx",   2, 180),
+    ("vhf1200", "vhf1200_v3_heavy.onnx", 2, 180),
+    ("hell",    "hell_v3_heavy.onnx",    2, 180),
 ]
 
 HEAVY_HIGHRES_QUEUE = [
-    ("ft4_ft2",         "ft4_ft2_v3_heavy.onnx",         2, 760),
-    ("olivia",          "olivia_v3_heavy.onnx",          2, 820),
-    ("mt63",            "mt63_v3_heavy.onnx",            2, 820),
-    ("ft8_js8",         "ft8_js8_v3_heavy.onnx",         2, 980),
-    ("wspr",            "wspr_v3_heavy.onnx",            2, 980),
-    ("pkt9600",         "pkt9600_v3_heavy.onnx",         2, 960),
-    ("mode_classifier", "mode_classifier_v3_heavy.onnx", 4, 720),
+    ("olivia",          "olivia_v3_heavy.onnx",          2, 460),
+    ("mt63",            "mt63_v3_heavy.onnx",            2, 320),
+    ("pkt9600",         "pkt9600_v3_heavy.onnx",         2, 900),
+    ("mode_classifier", "mode_classifier_v3_heavy.onnx", 4, 800),
 ]
 
 _ACTIVE_PROC: subprocess.Popen | None = None
@@ -196,7 +192,7 @@ def _handle_sigint(_signum, _frame):
         print("         (Press Ctrl+C again to force-terminate immediately.)", flush=True)
         if _ACTIVE_PROC is not None and _ACTIVE_PROC.poll() is None:
             try:
-                _ACTIVE_PROC.send_signal(signal.SIGINT)
+                _ACTIVE_PROC.send_signal(signal.SIGINT if os.name == "posix" else signal.CTRL_BREAK_EVENT)
             except Exception:
                 pass
     else:
@@ -283,7 +279,8 @@ def _run_subprocess_streaming(cmd: list[str], env: dict, log_fh) -> int:
     # start_new_session=True isolates the child from terminal Ctrl+C so only this orchestrator sends one clean SIGINT
     _ACTIVE_PROC = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, env=env, bufsize=1, start_new_session=True,
+        text=True, env=env, bufsize=1,
+        **({"start_new_session": True} if os.name == "posix" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}),
     )
     assert _ACTIVE_PROC.stdout is not None
     try:
@@ -341,9 +338,9 @@ def main():
     parser.add_argument("--light-steps", type=int, default=1500, help="Light steps per round")
     parser.add_argument("--light-batch", type=int, default=8)
     parser.add_argument("--light-lr", default="1e-3")
-    parser.add_argument("--heavy-steps", type=int, default=4000, help="Heavy steps per round")
+    parser.add_argument("--heavy-steps", type=int, default=3000, help="Heavy steps per round")
     parser.add_argument("--heavy-batch", type=int, default=0, help="Override VRAM-safe per-mode heavy batch size")
-    parser.add_argument("--heavy-lr", default="3e-4")
+    parser.add_argument("--heavy-lr", default="2e-4")
     parser.add_argument("--heavy-steps-mode", choices=["auto", "cumulative", "delta"], default="auto",
                         help="Whether train_heavy_all.py treats --steps as cumulative target or per-run delta")
     parser.add_argument("--slim-all-light", action="store_true", help="Also train/rebuild legacy V1 light models")
@@ -356,6 +353,9 @@ def main():
     parser.add_argument("--cooldown", type=int, default=15, help="Seconds to pause between rounds when looping")
     parser.add_argument("--skip-bench-loop", action="store_true", help="Skip benchmark_heavy.py between loop rounds")
     parser.add_argument("--reset", action="store_true", help="Clear training_state.json and start from Round 1")
+    parser.add_argument("--device", choices=TORCH_DEVICE_CHOICES, default="auto")
+    parser.add_argument("--amp", choices=AMP_CHOICES, default="auto")
+    parser.add_argument("--threads", type=int, default=0)
     parser.add_argument("--dry-run", action="store_true", help="Show ordered schedule & estimated times without training")
     args = parser.parse_args()
 
@@ -373,6 +373,7 @@ def main():
         pending = [j for j in jobs if state["jobs"].get(j["id"], {}).get("status") != "completed"]
         total_est = sum(j["est_sec"] for j in pending)
         print("=" * 72, flush=True)
+        print(format_hw_summary())
         print(f"ROUND {state['round']} | Pending: {len(pending)}/{len(jobs)} | Est: {_fmt_dur(total_est)} | heavy --steps mode: {heavy_steps_mode} | loop: {args.loop}", flush=True)
         print("Safe Ctrl+C: Press once to pause cleanly & preserve all checkpoints/exports.", flush=True)
         print("=" * 72, flush=True)
@@ -433,6 +434,7 @@ def main():
                     ]
                     if j["quantize"]:
                         cmd.append("--quantize")
+                    cmd += ["--device", args.device, "--amp", args.amp, "--threads", str(args.threads)]
                 else:
                     cmd = [
                         sys.executable, "-u", "train_heavy_all.py",

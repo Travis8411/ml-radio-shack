@@ -1,3 +1,4 @@
+from shack.hw_accel import parallel_map, get_runtime_hw_config, format_hw_summary
 import glob
 import os
 import shutil
@@ -12,10 +13,8 @@ from common.profiles import PROFILES
 from shack.theme import PALETTE
 
 TRAINABLE_MODES = [
-    "ifk", "mfsk16", "psk31", "winlink", "ssb_voice", "olivia", "mt63",
-    "ft8_js8", "ft4_ft2", "wspr", "msk144",
-    "cw", "rtty", "hf300", "vhf1200", "pkt9600", "hell",
-    "sstv", "wefax", "mode_classifier",
+    "hell", "ifk", "mfsk16", "olivia", "pkt9600", "mode_classifier",
+    "ssb_voice", "cw", "rtty", "hf300", "vhf1200", "sstv", "wefax",
 ]
 
 
@@ -96,22 +95,30 @@ class MLStudioWindow:
             self.mod_tree.delete(i)
         self._model_paths: dict[str, str] = {}
         os.makedirs("exports/custom", exist_ok=True)
+        items = []
         for tier in ("light", "heavy", "custom"):
             for path in sorted(glob.glob(f"exports/{tier}/*.onnx")):
-                sz = os.path.getsize(path)
-                data_path = path + ".data"
-                if os.path.exists(data_path):
-                    sz += os.path.getsize(data_path)
-                mb = f"{sz / (1024 * 1024):.2f}"
-                try:
-                    sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
-                    ins = ", ".join(f"{i.name}{i.shape}" for i in sess.get_inputs())
-                    st = "OK"
-                except Exception as e:
-                    ins = str(e)[:48]
-                    st = "FAIL"
-                iid = self.mod_tree.insert("", "end", values=(tier, os.path.basename(path), mb, ins, st))
-                self._model_paths[iid] = path
+                items.append((tier, path))
+
+        def _probe(entry):
+            tier, path = entry
+            sz = os.path.getsize(path)
+            dp = path + ".data"
+            if os.path.exists(dp):
+                sz += os.path.getsize(dp)
+            mb = f"{sz / (1024 * 1024):.2f}"
+            try:
+                sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+                ins = ", ".join(f"{i.name}{i.shape}" for i in sess.get_inputs())
+                st = "OK"
+            except Exception as e:
+                ins = str(e)[:48]
+                st = "FAIL"
+            return tier, path, mb, ins, st
+
+        for tier, path, mb, ins, st in parallel_map(_probe, items, min_parallel=2):
+            iid = self.mod_tree.insert("", "end", values=(tier, os.path.basename(path), mb, ins, st))
+            self._model_paths[iid] = path
 
     def _selected_model_path(self) -> str | None:
         sel = self.mod_tree.selection()
@@ -186,6 +193,8 @@ class MLStudioWindow:
         py_candidates = [
             os.environ.get("ML_RADIO_PYTHON", ""),
             os.path.expanduser("~/Projects/ml-sstv/.venv/bin/python3"),
+            os.path.expanduser("~/Projects/ml-sstv/.venv/Scripts/python.exe"),
+            os.path.expanduser("~/Projects/ML-radio-prefilter-heavy/.venv/Scripts/python.exe"),
             os.path.expanduser("~/Projects/ML-radio-prefilter-heavy/.venv/bin/python3"),
             os.path.abspath(os.path.join(os.getcwd(), "..", ".venv", "bin", "python3")),
             shutil.which("python3") or "",
@@ -265,13 +274,13 @@ class MLStudioWindow:
         grid.pack(fill="x")
         self.mode_vars: dict[str, tk.BooleanVar] = {}
         for idx, m in enumerate(TRAINABLE_MODES):
-            v = tk.BooleanVar(value=(m in ("ft8_js8", "ft4_ft2", "hell", "wspr", "msk144")))
+            v = tk.BooleanVar(value=(m in ("hell", "ifk", "mfsk16", "olivia", "pkt9600", "mode_classifier")))
             self.mode_vars[m] = v
             ttk.Checkbutton(grid, text=m, variable=v).grid(row=idx // 7, column=idx % 7, sticky="w", padx=6, pady=2)
 
         presets = ttk.Frame(sel_lf, style="Card.TFrame", padding=(6, 0, 6, 6))
         presets.pack(fill="x")
-        ttk.Button(presets, text="Select All (20)", command=lambda: [v.set(True) for v in self.mode_vars.values()]).pack(side="left", padx=2)
+        ttk.Button(presets, text="Select All (13)", command=lambda: [v.set(True) for v in self.mode_vars.values()]).pack(side="left", padx=2)
         ttk.Button(presets, text="Clear All", command=lambda: [v.set(False) for v in self.mode_vars.values()]).pack(side="left", padx=2)
         ttk.Button(presets, text="New Modes Only", command=lambda: [v.set(k in ("ft8_js8", "ft4_ft2", "hell", "wspr", "msk144", "mode_classifier")) for k, v in self.mode_vars.items()]).pack(side="left", padx=2)
 
@@ -309,7 +318,7 @@ class MLStudioWindow:
         env = os.environ.copy()
         env["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
         extra_pp = os.path.dirname(os.path.abspath(cmd[2])) if len(cmd) >= 3 and os.path.isfile(cmd[2]) else "."
-        env["PYTHONPATH"] = f"{extra_pp}:."
+        env["PYTHONPATH"] = f"{extra_pp}{os.pathsep}."
         log_widget.insert(tk.END, f"\n$ {' '.join(cmd)}\n")
         log_widget.see(tk.END)
 
@@ -350,6 +359,8 @@ class MLStudioWindow:
                 cmd.append("--resume")
             if self.quant_var.get():
                 cmd.append("--quantize")
+            hwc = get_runtime_hw_config()
+            cmd += ["--device", str(hwc.get("torch_device", "auto")), "--amp", str(hwc.get("torch_amp", "auto"))]
         else:
             resolved = self._resolve_external_trainer("train_heavy_all.py")
             if not resolved:

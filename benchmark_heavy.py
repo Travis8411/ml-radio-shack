@@ -1,3 +1,7 @@
+from modes.hell_mode import make_hell_segment
+from modes.dv_digital_mode import make_dmr_signal, make_p25_signal, make_m17_signal
+from shack.hw_accel import create_accelerated_ort_session
+from modes.jt_q65_freedv_mode import make_jt65_signal, make_q65_signal, make_freedv_signal
 from modes.ft_js8_mode import make_ft8_js8_signal, make_ft4_ft2_signal
 from modes.wspr_msk_mode import make_wspr_signal, make_msk144_signal
 import argparse
@@ -34,9 +38,10 @@ def bench_tf(mode: str, sess: ort.InferenceSession, trials: int):
         for _ in range(trials):
             clean = np.asarray(synth_clean_waveform(mode, win_len, sr, rng), dtype=np.float32)
             noisy = simulate_hf_ssb(clean, sr, snr_db=float(rng.uniform(lo, hi)))
+            win_scale = float(np.sum(np.hanning(n_fft)))
             _, _, Z = sp_stft(noisy, fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop)
-            x_ri = np.stack([Z.real, Z.imag], axis=0)[None, ...].astype(np.float32)
-            y_ri = sess.run(None, {"spec_ri": x_ri})[0][0]
+            x_ri = (np.stack([Z.real, Z.imag], axis=0)[None, ...] * win_scale).astype(np.float32)
+            y_ri = sess.run(None, {"spec_ri": x_ri})[0][0] / win_scale
             _, out_wav = sp_istft(y_ri[0] + 1j * y_ri[1], fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop)
             out_wav = out_wav[:win_len]
             in_snr = 10.0 * np.log10((np.mean(clean ** 2) + 1e-12) / (np.mean((noisy - clean) ** 2) + 1e-12))
@@ -63,8 +68,18 @@ def bench_seq(mode: str, sess: ort.InferenceSession, trials: int):
                 y = make_ax25_mark_mask(win_len, sr, 300.0, rng); clean = _synth_afsk(y, sr, 1600.0, 1800.0, rng)
             elif mode == "vhf1200":
                 y = make_ax25_mark_mask(win_len, sr, 1200.0, rng); clean = _synth_afsk(y, sr, 1200.0, 2200.0, rng)
-            else:
+            elif mode == "hell":
+                clean, y = make_hell_segment(win_len, sr=sr, rng=rng)
+            elif mode == "pkt9600":
                 clean, y = make_packet9600_segment(win_len, sr=sr, baud=9600.0, rng=rng)
+            elif mode == "dmr":
+                clean = make_dmr_signal(win_len, sr=sr, rng=rng); y = (np.abs(clean) > 0.15).astype(np.float32)
+            elif mode == "p25":
+                clean = make_p25_signal(win_len, sr=sr, rng=rng); y = (np.abs(clean) > 0.15).astype(np.float32)
+            elif mode == "m17":
+                clean = make_m17_signal(win_len, sr=sr, rng=rng); y = (np.abs(clean) > 0.15).astype(np.float32)
+            else:
+                raise ValueError(f"bench_seq: unsupported mode {mode!r}")
             snr = float(rng.uniform(lo, hi))
             noisy = simulate_hf_ssb(np.asarray(clean, dtype=np.float32), sr, snr_db=snr)
             pred, gate = sess.run(None, {"iq_amp": audio_to_iq_features(noisy)[None, ...]})
@@ -100,7 +115,7 @@ def bench_fm(mode: str, sess: ort.InferenceSession, trials: int):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--modes", nargs="+", default=CLASSIFIER_MODES)
+    parser.add_argument("--modes", nargs="+", default=[m for m in CLASSIFIER_MODES if m != "noise"])
     parser.add_argument("--trials", type=int, default=20)
     args = parser.parse_args()
 
@@ -109,7 +124,7 @@ def main():
         if not os.path.exists(path):
             print(f"[SKIP] {path} not found yet.")
             continue
-        sess = ort.InferenceSession(path, providers=["CPUExecutionProvider"])
+        sess = create_accelerated_ort_session(path)[0]
         arch = MODE_SPECS[m]["arch"]
         if arch == "tf":
             bench_tf(m, sess, args.trials)
