@@ -3,8 +3,8 @@
 ## 1. Python Runtime, Training & Packaging Dependencies (Installed Separately via pip)
 - **PyTorch** — BSD-3-Clause License (optional, for training)
 - **NumPy & SciPy** — BSD-3-Clause License
-- **ONNX Runtime** — MIT License
-- **python-sounddevice & PortAudio** — MIT License
+- **ONNX Runtime** — GNU General Public License v3.0 or later (GPL-3.0-or-later)
+- **python-sounddevice & PortAudio** — GNU General Public License v3.0 or later (GPL-3.0-or-later)
 - **Pillow (PIL)** — MIT-CMU License
 - **PyInstaller** — GPL-2.0 with the PyInstaller Bootloader Exception (explicitly permits building and distributing standalone executables under GPL-3.0-or-later or permissive licenses)
 
@@ -29,7 +29,7 @@ All modems, framing, and time-signal decoders in `shack/` and `modes/` are clean
 - The Winlink training/test waveform synthesizer generates clean-room synthetic OFDM test bursts for neural denoising and does not contain or implement the proprietary VARA protocol.
 
 ## 5. Optional Offline Speech-to-Text Backends (Installed Separately)
-- **faster-whisper** — MIT License (optional local STT engine for the SSB Voice QSO Transcript Logger)
+- **faster-whisper** — GNU General Public License v3.0 or later (GPL-3.0-or-later) (optional local STT engine for the SSB Voice QSO Transcript Logger)
 - **Vosk** — Apache-2.0 License (optional lightweight local STT engine)
 
 ## 6. Digital Voice Modes (DMR / P25 / M17)
