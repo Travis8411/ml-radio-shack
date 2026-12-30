@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 import argparse
 import os
 import shutil

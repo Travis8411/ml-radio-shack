@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 from shack.hw_accel import TORCH_DEVICE_CHOICES, AMP_CHOICES, format_hw_summary, detect_hardware
 import argparse
 import datetime

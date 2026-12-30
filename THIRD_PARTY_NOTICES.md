@@ -6,7 +6,7 @@
 - **ONNX Runtime** — MIT License
 - **python-sounddevice & PortAudio** — MIT License
 - **Pillow (PIL)** — MIT-CMU License
-- **PyInstaller** — GPL-2.0 with the PyInstaller Bootloader Exception (explicitly permits building and distributing standalone executables under permissive licenses such as MIT)
+- **PyInstaller** — GPL-2.0 with the PyInstaller Bootloader Exception (explicitly permits building and distributing standalone executables under GPL-3.0-or-later or permissive licenses)
 
 ## 2. Optional External Tools, Libraries & OS Utilities (Never Bundled or Linked Statically)
 This application can optionally communicate with user-installed external programs or shared libraries over standard network sockets, XML-RPC, CLI subprocesses, or optional runtime `ctypes` lookup:

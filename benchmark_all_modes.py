@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Exhaustive encoder/decoder robustness benchmark for ml-radio-shack.
 
 Tests every submode in shack.decoders.MODE_VARIANTS through MultiChannelDecoder

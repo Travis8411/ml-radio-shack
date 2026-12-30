@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 from modes.dv_digital_mode import make_dmr_signal, make_p25_signal, make_m17_signal
 from shack.hw_accel import TORCH_DEVICE_CHOICES, select_torch_device, select_torch_backend, configure_torch_threads
 from modes.jt_freedv_mode import make_jt65_signal, make_q65_signal, make_freedv_signal

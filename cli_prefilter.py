@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 from common.profiles import is_ml_supported
 from shack.hw_accel import EP_CHOICES, set_runtime_hw_config, configure_math_env_defaults, format_hw_summary
 import argparse

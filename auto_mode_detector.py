@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Travis Rodriguez
+# SPDX-License-Identifier: GPL-3.0-or-later
 from shack.hw_accel import create_accelerated_ort_session
 from shack.analog_dsp import AnalogModeDetector
 from common.profiles import resolve_model_path

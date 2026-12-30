@@ -100,4 +100,4 @@ python3 license_audit.py                     # Clean-room license, attribution &
 Large `.onnx`, `.onnx.data`, and `.pt` checkpoint files are excluded via `.gitignore` to keep the repository lightweight. Publish trained `exports/` archives via **GitHub Releases** (or track selectively with Git LFS) and drop them into `exports/light/` or `exports/heavy/`.
 
 ## License
-MIT License — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+GNU General Public License v3.0 or later (GPL-3.0-or-later) — see [`LICENSE`](LICENSE) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
